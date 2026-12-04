@@ -43,7 +43,8 @@ def self_test(exe):
 
 
 def one(pattern):
-    found = glob.glob(pattern, recursive=True)
+    # Tauri keeps its own helper AppImages in bundle/appimage/tools/.
+    found = [f for f in glob.glob(pattern, recursive=True) if f"{os.sep}tools{os.sep}" not in f and "/tools/" not in f]
     assert len(found) == 1, f"expected one {pattern}, found {found}"
     return os.path.abspath(found[0])
 
@@ -55,15 +56,15 @@ def linux(bundle):
 
     rpm = one(f"{bundle}/**/*.rpm")
     script = (
-        "set -e; dnf install -y /pkg/$(basename \"$RPM\") >/dev/null; "
+        "set -e; P=\"/pkg/$(basename \"$RPM\")\"; dnf install -y \"$P\" >/dev/null; "
         f"command -v {EXE}; d=$(mktemp -d); SAC_DATA_DIR=$d {EXE} --self-test; cp $d/self-test.json /out/; "
-        "dnf remove -y $(rpm -qp --qf '%{NAME}' /pkg/$(basename \"$RPM\")) >/dev/null; "
-        f"! command -v {EXE}"
+        "dnf remove -y \"$(rpm -qp --qf '%{NAME}' \"$P\")\" >/dev/null; "
+        f"hash -r; ! command -v {EXE}"
     )
     out = tempfile.mkdtemp(prefix="sac-rpm-")
     engine = shutil.which("docker") or shutil.which("podman")
     assert engine, "the RPM test needs Docker or Podman"
-    run([engine, "run", "--rm", "-e", f"RPM={rpm}", "-v", f"{os.path.dirname(rpm)}:/pkg:ro,z", "-v", f"{out}:/out:z", "docker.io/library/fedora:latest", "bash", "-c", script])
+    run([engine, "run", "--rm", "--security-opt", "label=disable", "-e", f"RPM={rpm}", "-v", f"{os.path.dirname(rpm)}:/pkg:ro", "-v", f"{out}:/out", "docker.io/library/fedora:latest", "bash", "-c", script])
     check(os.path.join(out, "self-test.json"))
 
 

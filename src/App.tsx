@@ -161,6 +161,7 @@ function Shell({ session }: { session: Session }) {
           <span className="font-semibold">Surratt Auto Inventory</span>
         </header>
         {session.user.must_change_password && <ChangePasswordBanner />}
+        {can(session, "updates.manage") && <UpdateBanner />}
         <main className="min-w-0 flex-1 overflow-auto p-3 sm:p-5">
           <Suspense fallback={<Spinner />}>
             <Routes>
@@ -206,6 +207,29 @@ function ChangePasswordBanner() {
         Save
       </Button>
       {err && <span className="text-danger">{err}</span>}
+    </div>
+  );
+}
+
+/** Settings → Application → "Check for updates automatically": once per session, administrators. */
+function UpdateBanner() {
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => get<{ app: { update_auto_check: boolean } }>("/api/settings") });
+  const on = settings.data?.app.update_auto_check ?? false;
+  const u = useQuery({
+    queryKey: ["updates", "auto"],
+    queryFn: () => get<{ current: string; available: string | null }>("/api/updates"),
+    enabled: on,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+  if (!on || !u.data?.available) return null;
+  return (
+    <div className="no-print flex flex-wrap items-center gap-2 border-b border-info/25 bg-info-soft px-4 py-2">
+      Version {u.data.available} is available (you have {u.data.current}).
+      <NavLink to="/settings/updates" className="font-medium underline">
+        Install from Settings → Updates
+      </NavLink>
     </div>
   );
 }

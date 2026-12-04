@@ -330,14 +330,16 @@ pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
 pub async fn worker(core: Arc<Core>) {
     loop {
         let app = core.read(crate::settings::app).unwrap_or_default();
-        if app.auto_sync {
-            if let Err(e) = run_due(&core).await {
-                tracing::warn!("sync: {e}");
-            }
-            if let Err(e) = crate::backup_jobs::maybe_auto_backup(&core) {
-                tracing::warn!("auto backup: {e}");
-            }
+        if app.auto_sync
+            && let Err(e) = run_due(&core).await
+        {
+            tracing::warn!("sync: {e}");
         }
+        // Backups don't depend on sync being on.
+        if let Err(e) = crate::backup_jobs::maybe_auto_backup(&core) {
+            tracing::warn!("auto backup: {e}");
+        }
+        // Changes wake the worker at once; this only picks up retries that have come due.
         let wait = Duration::from_secs(20);
         tokio::select! {
             _ = core.sync_wake.notified() => {}

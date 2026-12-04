@@ -19,6 +19,7 @@ a queue and retries when the internet or Google is unavailable.
 | [docs/SECURITY.md](docs/SECURITY.md) | What is protected and how |
 | [docs/RELEASING.md](docs/RELEASING.md) | Building and publishing a release |
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | What is tested, and what is not |
+| [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) | What was built, departures from the plan, what needs the owner |
 | [templates/inventory-template.csv](templates/inventory-template.csv) | The sheet's columns, with one example row |
 
 ## Development

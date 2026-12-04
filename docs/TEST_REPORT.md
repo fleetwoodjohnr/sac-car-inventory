@@ -1,8 +1,9 @@
 # Test report
 
-Last run: 2026-12-03, Fedora 45 (x86_64), Rust stable, Node 24.
+Last run: 2026-12-03, locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+(CI on Ubuntu and Windows, Release) are written but haven't run yet: nothing has been pushed.
 
-## Automated, run on every change (CI: Ubuntu and Windows)
+## Automated (CI runs these on Ubuntu and Windows once pushed)
 
 | Suite | Result | Covers |
 | --- | --- | --- |
@@ -54,7 +55,16 @@ cost figures are shown. Fails on any browser console or page error.
 
 ## Packages
 
-PACKAGES_RESULT
+Built locally with `npx tauri build` and the real update key (0.1.0):
+
+| Package | Signature | Install → `--self-test` → uninstall |
+| --- | --- | --- |
+| `Surratt Auto Inventory Manager-0.1.0-1.x86_64.rpm` (26 MB) | verified against the app's public key | passed in a clean Fedora container (`dnf install`, OCR models found under `/usr/lib/Surratt Auto Inventory Manager/ocr`, `dnf remove`) |
+| `Surratt Auto Inventory Manager_0.1.0_amd64.AppImage` (123 MB) | verified | passed (run directly) |
+| NSIS `.exe`, MSI | — | not built here (no Windows); the Release workflow builds and smoke-tests them |
+
+`scripts/release-manifest.mjs` accepted the real Linux file names and signatures and, correctly,
+refused to publish without the two Windows packages.
 
 ## Not tested automatically — needs the real thing
 
@@ -67,7 +77,7 @@ PACKAGES_RESULT
 | Phone camera scanning | Needs a phone trusting the app's certificate | Settings → Phones & network, then Add vehicle → Scan on the phone |
 | Windows installers, Windows firewall prompt | Built and smoke-tested only in the Release workflow on GitHub (no Windows here) | Run the Release workflow by hand; install on the dealership PC |
 | Updating an installed copy | Needs two published releases | Install 0.1.0, publish 0.1.1, Settings → Updates |
-| Desktop window: tray, autostart, opening PDFs in the system viewer | Needs a desktop session | Install, close the window (stays in tray), Open to print on a Buyer's Guide |
+| Desktop window: tray, autostart, PDFs in the system viewer, downloads (exports, backups) saved to Downloads | The e2e walk uses Chromium, not the desktop webview (WebKitGTK / WebView2); these paths are code, not driven by a test | Install; close the window (stays in tray); Buyer's Guide → Open to print; Inventory → CSV (lands in Downloads, folder opens) |
 
 ## Known limits
 

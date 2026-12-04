@@ -71,12 +71,13 @@ jobs:
         with:
           name: ${{ matrix.platform }}-x86_64
           if-no-files-found: error
+          # One level deep on purpose: bundle/appimage/tools/ holds Tauri's own helper AppImages.
           path: |
-            target/${{ matrix.target }}/release/bundle/**/*.rpm
-            target/${{ matrix.target }}/release/bundle/**/*.AppImage
-            target/${{ matrix.target }}/release/bundle/**/*-setup.exe
-            target/${{ matrix.target }}/release/bundle/**/*.msi
-            target/${{ matrix.target }}/release/bundle/**/*.sig
+            target/${{ matrix.target }}/release/bundle/rpm/*.rpm
+            target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            target/${{ matrix.target }}/release/bundle/msi/*.msi
+            target/${{ matrix.target }}/release/bundle/*/*.sig
   publish:
     needs: [build]
     runs-on: ubuntu-24.04

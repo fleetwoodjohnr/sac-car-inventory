@@ -63,6 +63,40 @@ fn loopback_get(port: u16, path: &str) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// Exports, backups and the like are saved to the Downloads folder (never overwriting a file) and
+/// shown in the file manager when done; without this the window has nowhere to put them.
+fn downloads(webview: tauri::Webview, event: tauri::webview::DownloadEvent<'_>) -> bool {
+    use tauri::webview::DownloadEvent;
+    match event {
+        DownloadEvent::Requested { destination, .. } => {
+            let Ok(dir) = webview.app_handle().path().download_dir() else { return false };
+            let name = destination
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "download".into());
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) => (s.to_string(), format!(".{e}")),
+                None => (name.clone(), String::new()),
+            };
+            let mut path = dir.join(&name);
+            for n in 1.. {
+                if !path.exists() {
+                    break;
+                }
+                path = dir.join(format!("{stem} ({n}){ext}"));
+            }
+            *destination = path;
+            true
+        }
+        DownloadEvent::Finished { path: Some(p), success: true, .. } => {
+            let _ = webview.app_handle().opener().reveal_item_in_dir(&p);
+            true
+        }
+        _ => true,
+    }
+}
+
 pub fn self_test() -> i32 {
     let Some(dir) = std::env::var_os("SAC_DATA_DIR") else {
         eprintln!("self-test: set SAC_DATA_DIR to a scratch folder");
@@ -342,6 +376,7 @@ pub fn run(background: bool) {
                 .inner_size(1320.0, 860.0)
                 .min_inner_size(380.0, 560.0)
                 .visible(!(background || settings.start_minimized))
+                .on_download(downloads)
                 .build()?;
             camera::enable(&window);
             tray(app.handle())?;

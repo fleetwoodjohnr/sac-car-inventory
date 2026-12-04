@@ -496,7 +496,7 @@ async fn firewall(State(core): S, me: Me, _l: Local) -> J {
     me.require("settings.manage")?;
     if !cfg!(target_os = "linux") {
         return Err(AppError::msg(
-            "On Windows the installer adds the firewall rule. If phones can't connect, allow the app on Private networks in Windows Security → Firewall.",
+            "Windows asks the first time the network server starts: choose Private networks. If phones can't connect, allow the app on Private networks in Windows Security → Firewall & network protection → Allow an app through firewall.",
         ));
     }
     let s = core.read(settings::app)?.server;

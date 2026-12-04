@@ -151,8 +151,7 @@ function AppSection() {
         <h3 className="mb-1 font-semibold">Sync</h3>
         <Check label="Send changes to Google automatically" checked={a.auto_sync} onChange={(v) => set({ auto_sync: v })} />
         <div className="mt-2 grid gap-3 sm:grid-cols-3">
-          <TextInput label="Check for work every (minutes)" inputMode="numeric" value={String(a.sync_interval_minutes)} onChange={(v) => set({ sync_interval_minutes: num(v) })} />
-          <TextInput label="Give up after this many tries" inputMode="numeric" value={String(a.sync_max_attempts)} onChange={(v) => set({ sync_max_attempts: num(v) })} />
+          <TextInput label="Give up after this many tries" inputMode="numeric" value={String(a.sync_max_attempts)} onChange={(v) => set({ sync_max_attempts: num(v) })} hint="Changes are sent right away; failures are retried with growing waits." />
         </div>
       </section>
       <section>
