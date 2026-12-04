@@ -27,7 +27,7 @@ getrandom = "0.3"
 argon2 = { version = "0.5", features = ["std"] }
 regex = "1"
 csv = "1.4"
-calamine = "0.38"
+calamine = "0.39"
 rust_xlsxwriter = "0.102"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
