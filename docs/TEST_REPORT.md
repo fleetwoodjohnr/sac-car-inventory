@@ -73,9 +73,9 @@ refused to publish without the two Windows packages.
 | Google Drive and Sheets for real | Needs the dealership's Google sign-in | After connecting: Settings → Google → Test (Drive, sheet), Preview next sync, publish one test vehicle, watch the sheet |
 | Drive image links on the live website | Google's `lh3` image host is undocumented; the app checks each link without signing in before publishing | Look at the vehicle on the website |
 | The PitStop refresh interval | Needs the live site pointed at the app's sheet | Note the time from "Awaiting website refresh" to visible; record it in BOLT_ON.md |
-| Live NHTSA decoding | Tests use recorded NHTSA answers | Decode a known VIN in VIN Lookups |
+| Live NHTSA decoding | Tests use recorded answers; one live lookup was done by hand through the running server (1HGCM82633A004352 → 2003 Honda Accord EX-V6 coupe, HTTP 200) | Decode a known VIN in VIN Lookups |
 | Phone camera scanning | Needs a phone trusting the app's certificate | Settings → Phones & network, then Add vehicle → Scan on the phone |
-| Windows installers, Windows firewall prompt | Built and smoke-tested only in the Release workflow on GitHub (no Windows here) | Run the Release workflow by hand; install on the dealership PC |
+| Windows build, installers, firewall prompt | Nothing has been compiled for Windows yet: a local cross-compile stopped at `ring`'s C code (no `clang-cl` on this machine). Unix-only calls are behind `#[cfg(unix)]`. The first Windows compile is the CI/Release workflow | Run the Release workflow by hand; install on the dealership PC |
 | Updating an installed copy | Needs two published releases | Install 0.1.0, publish 0.1.1, Settings → Updates |
 | Desktop window: tray, autostart, PDFs in the system viewer, downloads (exports, backups) saved to Downloads | The e2e walk uses Chromium, not the desktop webview (WebKitGTK / WebView2); these paths are code, not driven by a test | Install; close the window (stays in tray); Buyer's Guide → Open to print; Inventory → CSV (lands in Downloads, folder opens) |
 

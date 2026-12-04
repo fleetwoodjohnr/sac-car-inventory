@@ -44,6 +44,13 @@ impl Reply {
     }
 }
 
+/// TLS everywhere uses ring (no C toolchain for the Windows build). Installed process-wide, so
+/// other clients in the program (the updater) use it too. Safe to call more than once.
+pub fn install_crypto() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub struct Http {
     client: reqwest::Client,
     last: Mutex<HashMap<String, Instant>>,
@@ -58,6 +65,7 @@ impl Default for Http {
 
 impl Http {
     pub fn new() -> Self {
+        install_crypto();
         let client = reqwest::Client::builder()
             .user_agent(concat!("SurrattInventory/", env!("CARGO_PKG_VERSION"), " (+https://github.com/fleetwoodjohnr/sac-car-inventory)"))
             .connect_timeout(Duration::from_secs(10))

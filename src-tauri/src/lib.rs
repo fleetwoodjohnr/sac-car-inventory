@@ -338,6 +338,8 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn run(background: bool) {
+    // Before anything opens a TLS connection (the updater has its own HTTP client).
+    sac_core::http::install_crypto();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
