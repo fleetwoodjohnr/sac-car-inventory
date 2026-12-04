@@ -322,7 +322,7 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
     let (cols, missing) = resolve(&headers, &map);
     let vin_col = cols.iter().find(|(f, _)| f == "vin").map(|(_, c)| *c).ok_or_else(|| {
         AppError::provider(format!(
-            "The sheet “{}” has no VIN column. Check the column mapping in Settings → Google Integrations.",
+            "The sheet “{}” has no VIN column. Check the column mapping in Settings → Google.",
             g.sheet_title
         ))
     })?;

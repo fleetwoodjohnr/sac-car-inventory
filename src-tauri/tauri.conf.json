@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Surratt Auto Inventory Manager",
+  "mainBinaryName": "sac-inventory",
+  "identifier": "com.surrattauto.inventory",
+  "version": "0.1.0",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Surratt Auto",
+    "category": "Business",
+    "shortDescription": "Used-vehicle inventory, photos, Buyer's Guides and website publishing",
+    "longDescription": "Add vehicles by VIN from a phone or the desktop, take photos, make FTC Buyer's Guides, and publish listings to the dealership website through Google Sheets and Drive.",
+    "copyright": "Surratt Auto",
+    "license": "MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true,
+    "resources": {
+      "resources/ocr/*": "ocr/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "linux": {
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "libappindicator-gtk3"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENENjc4RUMyMUYwOThCOUQKUldTZGl3a2Z3bzVuemVkeEl0VHlkUU5NQTdNWWE3c1d4VWgwTGM4c08vQXFRK3V4RWRKZ3RTd3MK",
+      "endpoints": [
+        "https://github.com/fleetwoodjohnr/sac-car-inventory/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

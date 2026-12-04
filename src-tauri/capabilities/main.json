@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The window shows the app's own local web server; it gets no access to the native app (everything goes through the server's API, as from a phone).",
+  "windows": ["main"],
+  "permissions": []
+}

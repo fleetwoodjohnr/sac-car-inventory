@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+/* Surratt Auto: charcoal sidebar, light work area, the dealership red from the website widget.
+   Dark mode is the data-theme attribute on <html>. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-side: var(--side);
+  --color-side-2: var(--side-2);
+  --color-side-text: var(--side-text);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --color-danger-soft: var(--danger-soft);
+  --color-success-soft: var(--success-soft);
+  --color-warn-soft: var(--warn-soft);
+  --color-info-soft: var(--info-soft);
+}
+
+:root {
+  color-scheme: light;
+  --accent: #790f16;
+  --accent-fg: #ffffff;
+  --bg: #f4f4f6;
+  --panel: #ffffff;
+  --panel-2: #fafafb;
+  --border: #e4e4e9;
+  --border-strong: #d0d0d7;
+  --text: #17171c;
+  --text-2: #50505a;
+  --text-3: #686872;
+  --hover: rgb(20 20 40 / 0.05);
+  --accent-soft: color-mix(in oklab, var(--accent) 9%, var(--panel));
+  --accent-ink: #790f16;
+  --side: #1f2226;
+  --side-2: #2a2e33;
+  --side-text: #d9dce1;
+  --success: #0f6e48;
+  --warn: #855400;
+  --danger: #b02e25;
+  --info: #1d5fa8;
+  --success-soft: color-mix(in oklab, var(--success) 11%, var(--panel));
+  --warn-soft: color-mix(in oklab, #c98a12 15%, var(--panel));
+  --danger-soft: color-mix(in oklab, var(--danger) 10%, var(--panel));
+  --info-soft: color-mix(in oklab, var(--info) 10%, var(--panel));
+  font: 14px/1.5 "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121315;
+  --panel: #1a1b1e;
+  --panel-2: #1f2023;
+  --border: #2c2d32;
+  --border-strong: #3b3c42;
+  --text: #ececf0;
+  --text-2: #a9a9b3;
+  --text-3: #8b8b95;
+  --hover: rgb(255 255 255 / 0.06);
+  --accent: #b3242e;
+  --accent-soft: color-mix(in oklab, var(--accent) 22%, var(--panel));
+  --accent-ink: #f08a91;
+  --side: #0e0f11;
+  --side-2: #1c1d20;
+  --success: #4fd39b;
+  --warn: #f0c060;
+  --danger: #ff8a80;
+  --info: #8ab8ff;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@layer base {
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  color: inherit;
+}
+}
+@layer components {
+.field {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-height: 40px;
+}
+.field:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.field[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+textarea.field {
+  min-height: 96px;
+  resize: vertical;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+}
+table.data th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-2);
+  font-size: 12px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  background: var(--panel-2);
+}
+table.data td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+table.data tr:hover td {
+  background: var(--hover);
+}
+}
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white;
+  }
+}

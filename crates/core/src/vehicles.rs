@@ -307,6 +307,7 @@ pub fn list(conn: &Connection, f: &Filter) -> AppResult<Page> {
         "days" => "v.in_stock_since",
         "status" => "v.status",
         "created" => "v.created_at",
+        "sold" => "v.sold_at",
         _ => "v.updated_at",
     };
     // "days" sorts by the stock date, which runs the other way.
@@ -894,6 +895,7 @@ pub struct Detail {
     pub price_history: Vec<Value>,
     pub status_history: Vec<Value>,
     pub publish_problems: Vec<String>,
+    pub photos: Vec<crate::photos::Photo>,
 }
 
 fn rows_json(conn: &Connection, sql: &str, id: &str) -> AppResult<Vec<Value>> {
@@ -926,6 +928,7 @@ pub fn detail(conn: &Connection, id: &str) -> AppResult<Detail> {
         st.query_map([id], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?
     };
     Ok(Detail {
+        photos: crate::photos::list(conn, id)?,
         publish_problems: publish_problems(conn, &vehicle)?,
         vehicle,
         features,

@@ -1,0 +1,349 @@
+//! The desktop shell: a window showing the local server's web app, a tray icon, launch at
+//! login, single instance and updates. Everything else is in sac-core; the window has no IPC
+//! access and talks to the API exactly as a phone does.
+
+use sac_core::error::{AppError, AppResult};
+use sac_core::state::{BoxFuture, Core, Host, NoHost, Paths, UpdateInfo};
+use sac_core::{api, logging, state};
+use std::sync::{Arc, Mutex, OnceLock};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
+
+const TITLE: &str = "Surratt Auto Inventory Manager";
+const IDENTIFIER: &str = "com.surrattauto.inventory";
+
+fn fatal(what: &str, e: impl std::fmt::Display) -> ! {
+    eprintln!("sac-inventory: {what}: {e}");
+    tracing::error!("{what}: {e}");
+    std::process::exit(1);
+}
+
+/// The data folder when running without Tauri (headless): the same place Tauri uses.
+fn platform_data_dir() -> std::path::PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
+    };
+    base.unwrap_or_else(|| std::path::PathBuf::from(".")).join(IDENTIFIER)
+}
+
+pub fn self_test() -> i32 {
+    let Some(dir) = std::env::var_os("SAC_DATA_DIR") else {
+        eprintln!("self-test: set SAC_DATA_DIR to a scratch folder");
+        return 2;
+    };
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("self-test: {e}");
+            return 1;
+        }
+    };
+    let result: AppResult<String> = rt.block_on(async {
+        let core = Core::open(Paths::new(dir.into()), Arc::new(NoHost))?;
+        sac_core::documents::ensure_templates(&core)?;
+        let (integrity, schema) = core.read(|c| Ok((sac_core::db::integrity(c)?, sac_core::db::user_version(c)?)))?;
+        if integrity != "ok" {
+            return Err(AppError::Other(format!("integrity check failed: {integrity}")));
+        }
+        // The bundled forms can be filled.
+        for (lang, _, bytes) in sac_core::documents::BUNDLED {
+            let v = sac_core::vehicles::Vehicle { id: "x".into(), vin: "1HGCM82633A004352".into(), make: "Honda".into(), ..Default::default() };
+            let t = sac_core::documents::Terms { language: lang.to_string(), version: "as_is".into(), dealer_warranty: "none".into(), confirmed: true, ..Default::default() };
+            sac_core::documents::fill(bytes, &v, &Default::default(), &t)?;
+        }
+        // The server answers on loopback.
+        let port = api::serve_loopback(core.clone(), 0).await?;
+        let r = core.http.send(&format!("http://127.0.0.1:{port}/api/setup"), sac_core::http::Body::None, sac_core::http::Auth::None, None, "self-test").await?;
+        if r.status != 200 {
+            return Err(AppError::Other(format!("server answered {}", r.status)));
+        }
+        Ok(format!("{{\"version\":\"{}\",\"schema\":{schema},\"integrity\":\"ok\",\"server\":\"ok\",\"ocr\":{}}}", env!("CARGO_PKG_VERSION"), sac_core::scan::ocr_available()))
+    });
+    match result {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(e) => {
+            eprintln!("self-test: {e}");
+            1
+        }
+    }
+}
+
+pub fn headless() -> i32 {
+    let paths = Paths::new(state::data_root(&platform_data_dir()));
+    if let Err(e) = paths.ensure() {
+        fatal("cannot create the data folder", e);
+    }
+    let _guard = logging::init(&paths.logs()).ok();
+    let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal("cannot start", e));
+    rt.block_on(async {
+        let core = Core::open(paths, Arc::new(NoHost)).unwrap_or_else(|e| fatal("cannot open the database", e));
+        let port: u16 = std::env::var("SAC_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let port = api::start(core.clone(), port).await.unwrap_or_else(|e| fatal("cannot start the server", e));
+        println!("Surratt Auto Inventory Manager is running. On this computer: http://127.0.0.1:{port}/");
+        let lan = core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(u) = lan.https_url.or(lan.http_url) {
+            println!("On the network: {u}");
+        }
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    0
+}
+
+// ---------------------------------------------------------------- desktop
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+struct DesktopHost {
+    pending: Mutex<Option<(tauri_plugin_updater::Update, Option<Vec<u8>>)>>,
+}
+
+fn app() -> AppResult<&'static AppHandle> {
+    APP.get().ok_or_else(|| AppError::Other("The app is still starting.".into()))
+}
+
+fn err(e: impl std::fmt::Display) -> AppError {
+    AppError::Other(e.to_string())
+}
+
+impl Host for DesktopHost {
+    fn open_url(&self, url: &str) -> AppResult<()> {
+        app()?.opener().open_url(url, None::<&str>).map_err(err)
+    }
+    fn open_path(&self, path: &std::path::Path) -> AppResult<()> {
+        app()?.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(err)
+    }
+    fn autostart(&self) -> Option<bool> {
+        app().ok()?.autolaunch().is_enabled().ok()
+    }
+    fn set_autostart(&self, on: bool) -> AppResult<()> {
+        let a = app()?.autolaunch();
+        if on { a.enable() } else { a.disable() }.map_err(err)
+    }
+    fn bundle(&self) -> String {
+        match tauri::utils::platform::bundle_type() {
+            Some(b) => format!("{b:?}").to_lowercase(),
+            None if cfg!(debug_assertions) => "dev".into(),
+            None => "unknown".into(),
+        }
+    }
+    fn check_update<'a>(&'a self, endpoint: &'a str) -> BoxFuture<'a, AppResult<UpdateInfo>> {
+        Box::pin(async move {
+            let url = endpoint.parse().map_err(err)?;
+            let found = app()?.updater_builder().endpoints(vec![url]).map_err(err)?.build().map_err(err)?.check().await.map_err(err)?;
+            let mut info = UpdateInfo { current: env!("CARGO_PKG_VERSION").into(), ..Default::default() };
+            if let Some(u) = found {
+                info.available = Some(u.version.clone());
+                info.notes = u.body.clone();
+                info.date = u.date.map(|d| d.to_string());
+                *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((u, None));
+            }
+            Ok(info)
+        })
+    }
+    fn download_update(&self) -> BoxFuture<'_, AppResult<()>> {
+        Box::pin(async move {
+            let update = self.pending.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(u, _)| u.clone());
+            let u = update.ok_or_else(|| AppError::msg("Check for updates first."))?;
+            // The signature is checked against the key built into this app; a bad file is refused.
+            let bytes = u.download(|_, _| {}, || {}).await.map_err(|e| AppError::msg(format!("The update couldn't be downloaded or its signature is wrong: {e}")))?;
+            *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((u, Some(bytes)));
+            Ok(())
+        })
+    }
+    fn install_update(&self) -> BoxFuture<'_, AppResult<()>> {
+        Box::pin(async move {
+            let (u, bytes) = self.pending.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| AppError::msg("Download the update first."))?;
+            let bytes = bytes.ok_or_else(|| AppError::msg("Download the update first."))?;
+            u.install(bytes).map_err(|e| AppError::msg(format!("The update couldn't be installed: {e}")))
+        })
+    }
+    fn restart(&self) {
+        if let Ok(a) = app() {
+            a.restart();
+        }
+    }
+    fn show(&self) {
+        if let Ok(a) = app() {
+            show_window(a);
+        }
+    }
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn core(app: &AppHandle) -> Arc<Core> {
+    app.state::<Arc<Core>>().inner().clone()
+}
+
+/// Quit, after asking when work would be interrupted (unsynced changes or phones connected).
+fn quit(app: &AppHandle) {
+    let c = core(app);
+    let (confirm, pending) = c.read(|x| Ok((sac_core::settings::app(x)?.confirm_quit, sac_core::sync::summary(x)?))).unwrap_or((true, Default::default()));
+    let lan = c.lan.lock().unwrap_or_else(|e| e.into_inner()).http_url.is_some();
+    let busy = pending.queued + pending.running > 0;
+    if confirm && (busy || lan) {
+        let mut why = vec![];
+        if busy {
+            why.push(format!("{} change(s) haven't reached Google yet; they'll be sent next time the app runs.", pending.queued + pending.running));
+        }
+        if lan {
+            why.push("Phones and other computers won't be able to reach the inventory until you open it again.".into());
+        }
+        let app2 = app.clone();
+        app.dialog()
+            .message(why.join("\n\n"))
+            .title("Quit the Inventory Manager?")
+            .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Keep running".into()))
+            .show(move |yes| {
+                if yes {
+                    app2.exit(0);
+                }
+            });
+    } else {
+        app.exit(0);
+    }
+}
+
+fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Inventory Manager", true, None::<&str>)?;
+    let sync = MenuItem::with_id(app, "sync", "Sync now", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &sync, &PredefinedMenuItem::separator(app)?, &quit_item])?;
+    let mut b = TrayIconBuilder::with_id("main").tooltip(TITLE).menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.on_menu_event(|app, e| match e.id.as_ref() {
+        "open" => show_window(app),
+        "sync" => core(app).sync_wake.notify_one(),
+        "quit" => quit(app),
+        _ => {}
+    })
+    .on_tray_icon_event(|tray, e| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            show_window(tray.app_handle());
+        }
+    })
+    .build(app)?;
+    Ok(())
+}
+
+pub fn run(background: bool) {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(move |app| {
+            let _ = APP.set(app.handle().clone());
+            let platform = app.path().app_data_dir().unwrap_or_else(|e| fatal("cannot find the application data folder", e));
+            let paths = Paths::new(state::data_root(&platform));
+            if let Err(e) = paths.ensure() {
+                fatal("cannot create the data folder", e);
+            }
+            match logging::init(&paths.logs()) {
+                Ok(guard) => {
+                    app.manage(LogGuard(guard));
+                }
+                Err(e) => eprintln!("sac-inventory: logging disabled: {e}"),
+            }
+            tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+            // Text-recognition models for reading VINs from photos.
+            let ocr = app.path().resource_dir().map(|d| d.join("ocr")).ok().filter(|d| d.join("text-recognition.onnx").exists());
+            sac_core::scan::set_models_dir(ocr.unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/ocr")));
+            let host = Arc::new(DesktopHost { pending: Mutex::new(None) });
+            let core = Core::open(paths, host.clone()).unwrap_or_else(|e| fatal("cannot open the database", e));
+            app.manage(core.clone());
+            let port = tauri::async_runtime::block_on(api::start(core.clone(), 0)).unwrap_or_else(|e| fatal("cannot start the local server", e));
+            let settings = core.read(sac_core::settings::app).unwrap_or_default();
+            // Launch at login follows the setting once setup is done.
+            if settings.setup_complete && host.autostart() != Some(settings.launch_at_login) {
+                let _ = host.set_autostart(settings.launch_at_login);
+            }
+            let url = format!("http://127.0.0.1:{port}/").parse().map_err(|e| fatal("bad local address", e))?;
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title(TITLE)
+                .inner_size(1320.0, 860.0)
+                .min_inner_size(380.0, 560.0)
+                .visible(!(background || settings.start_minimized))
+                .build()?;
+            camera::enable(&window);
+            tray(app.handle())?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let to_tray = window.app_handle().try_state::<Arc<Core>>().and_then(|c| c.read(sac_core::settings::app).ok()).map(|a| a.close_to_tray).unwrap_or(true);
+                if to_tray {
+                    // Keep serving phones and syncing in the background.
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    api.prevent_close();
+                    quit(window.app_handle());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|e| fatal("cannot start the user interface", e));
+    app.run(|_app, event| {
+        if let RunEvent::ExitRequested { api, code: None, .. } = event {
+            // Closing the last window isn't quitting: the tray keeps the server running.
+            api.prevent_exit();
+        }
+    });
+}
+
+struct LogGuard(#[allow(dead_code)] logging::WorkerGuard);
+
+/// Let the page use a camera for scanning VINs. WebKitGTK needs media capture switched on and
+/// its permission requests answered: video only, never the microphone, and only for this
+/// window (which shows only the app's own local server).
+mod camera {
+    #[cfg(target_os = "linux")]
+    pub fn enable(w: &tauri::WebviewWindow) {
+        let _ = w.with_webview(|wv| {
+            use webkit2gtk::glib::object::Cast;
+            use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+            let view = wv.inner();
+            if let Some(settings) = WebViewExt::settings(&view) {
+                settings.set_enable_media_stream(true);
+                if std::env::var_os("SAC_MOCK_CAMERA").is_some() {
+                    settings.set_enable_mock_capture_devices(true);
+                }
+            }
+            view.connect_permission_request(|_, req| match req.downcast_ref::<UserMediaPermissionRequest>() {
+                Some(m) if m.is_for_video_device() && !m.is_for_audio_device() => {
+                    req.allow();
+                    true
+                }
+                _ => {
+                    req.deny();
+                    true
+                }
+            });
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn enable(_: &tauri::WebviewWindow) {}
+}

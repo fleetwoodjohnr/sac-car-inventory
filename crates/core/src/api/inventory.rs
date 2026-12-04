@@ -1,6 +1,6 @@
 //! Vehicles, photos, VIN lookups and scanning, documents, import/export, sync and live events.
 
-use super::{Me, S, file_response};
+use super::{Local, Me, S, file_response};
 use crate::error::{AppError, AppResult};
 use crate::state::Core;
 use crate::vehicles::{self, Filter, Input};
@@ -63,8 +63,10 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/vehicles/{id}/documents", get(docs))
         .route("/api/vehicles/{id}/buyers-guide", post(buyers_guide))
         .route("/api/vehicles/{id}/buyers-guide/preview", post(buyers_guide_preview))
+        .route("/api/vehicles/{id}/buyers-guide/preview/open", post(buyers_guide_preview_open))
         .route("/api/buyers-guides/batch", post(buyers_guide_batch))
         .route("/api/documents/{id}", get(doc_file))
+        .route("/api/documents/{id}/open", post(doc_open))
         .route("/api/documents/templates", get(doc_templates))
         .route("/api/documents/templates/check", post(doc_templates_check))
         .route("/api/documents/templates/{id}/approve", post(doc_template_approve))
@@ -538,6 +540,27 @@ async fn buyers_guide_preview(State(core): S, me: Me, Path(id): Path<String>, Js
     let c2 = core.clone();
     let pdf = tokio::task::spawn_blocking(move || documents::preview(&c2, &id, &t)).await.map_err(blocking_err)??;
     Ok(file_response(pdf, "application/pdf", "buyers-guide-preview.pdf", true))
+}
+
+/// The preview in the system PDF viewer (this computer only; the desktop window can't open tabs).
+async fn buyers_guide_preview_open(State(core): S, me: Me, _l: Local, Path(id): Path<String>, Json(t): Json<documents::Terms>) -> J {
+    me.require("documents.generate")?;
+    let c2 = core.clone();
+    let pdf = tokio::task::spawn_blocking(move || documents::preview(&c2, &id, &t)).await.map_err(blocking_err)??;
+    let dir = core.paths.root.join("tmp");
+    std::fs::create_dir_all(&dir)?;
+    let p = dir.join("buyers-guide-preview.pdf");
+    std::fs::write(&p, &pdf)?;
+    core.host.open_path(&p)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Open a stored document in the system viewer (this computer only).
+async fn doc_open(State(core): S, me: Me, _l: Local, Path(id): Path<String>) -> J {
+    me.require("vehicles.view")?;
+    let (path, _, _) = documents::file(&core, &id)?;
+    core.host.open_path(&path)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]

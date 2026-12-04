@@ -1,0 +1,50 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { api, setCsrf, type Session } from "../api";
+import { Button, Check, ErrorBox, TextInput } from "../ui";
+
+export default function Login() {
+  const qc = useQueryClient();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const s = await api<Session>("/api/login", { body: { username, password, remember } });
+      setCsrf(s.csrf);
+      qc.setQueryData(["session"], s);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex min-h-full items-center justify-center bg-side p-4">
+      <form onSubmit={submit} className="w-full max-w-sm rounded-2xl bg-panel p-6 shadow-2xl">
+        <div className="mb-5 flex items-center gap-3">
+          <img src="/icon.svg" alt="" className="size-11" />
+          <div>
+            <h1 className="text-lg font-semibold">Surratt Auto</h1>
+            <p className="text-text-2">Inventory Manager</p>
+          </div>
+        </div>
+        <div className="flex flex-col gap-3">
+          <TextInput label="Username" value={username} onChange={setUsername} autoComplete="username" autoCapitalize="none" required autoFocus />
+          <TextInput label="Password" type="password" value={password} onChange={setPassword} autoComplete="current-password" required />
+          <Check label="Keep me signed in on this device" hint="For 30 days. Don't use on shared devices." checked={remember} onChange={setRemember} />
+          <ErrorBox error={error} />
+          <Button type="submit" variant="primary" busy={busy}>
+            Sign in
+          </Button>
+          <p className="text-[12px] text-text-3">Forgot your password? Ask an administrator to reset it in Settings → Users.</p>
+        </div>
+      </form>
+    </div>
+  );
+}

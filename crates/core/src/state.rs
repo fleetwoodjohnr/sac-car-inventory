@@ -175,6 +175,11 @@ pub trait Host: Send + Sync {
     fn restart(&self) {}
     /// Bring the desktop window forward (tray "Open").
     fn show(&self) {}
+    /// Open a file in the computer's default app (PDFs: the system viewer, which can print).
+    /// The desktop window can't open new windows itself.
+    fn open_path(&self, _path: &std::path::Path) -> AppResult<()> {
+        Err(AppError::msg("Only the desktop app can open files on this computer."))
+    }
 }
 
 pub struct NoHost;

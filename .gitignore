@@ -21,3 +21,4 @@ e2e/.work/
 .vscode/*
 /src-tauri/resources/ocr/*.onnx
 /.dev-data/
+e2e/out/
