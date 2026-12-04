@@ -713,7 +713,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("x.pdf");
         std::fs::write(&p, pdf).unwrap();
-        let out = std::process::Command::new("pdftotext").args(["-layout"]).arg(&p).arg("-").output();
+        let out = std::process::Command::new("pdftotext").args(["-enc", "UTF-8", "-layout"]).arg(&p).arg("-").output();
         match out {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
             _ => String::new(), // pdftotext not installed: structural checks only
@@ -784,7 +784,12 @@ mod tests {
         let p = dir.path().join("x.pdf");
         std::fs::write(&p, pdf).unwrap();
         let n = page.to_string();
-        let o = std::process::Command::new("pdftotext").args(["-f", &n, "-l", &n, "-layout"]).arg(&p).arg("-").output().ok()?;
+        let o = std::process::Command::new("pdftotext")
+            .args(["-enc", "UTF-8", "-f", &n, "-l", &n, "-layout"])
+            .arg(&p)
+            .arg("-")
+            .output()
+            .ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
     }
 
