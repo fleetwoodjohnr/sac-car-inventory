@@ -1,7 +1,7 @@
 # Test report
 
 Last run: 2026-12-03, locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
-(CI on Ubuntu and Windows, Release) are written but haven't run yet: nothing has been pushed.
+(CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
 

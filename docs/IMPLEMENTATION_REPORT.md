@@ -1,6 +1,6 @@
 # Implementation report
 
-Version 0.1.0, 2026-12-03. Repository: `fleetwoodjohnr/sac-car-inventory`. Nothing has been pushed yet.
+Version 0.1.0, 2026-12-03. Repository: `fleetwoodjohnr/sac-car-inventory`, tag `v0.1.0`.
 
 ## What was built
 
@@ -48,12 +48,11 @@ release.
 
 ## What needs you
 
-1. **OK to push** to `github.com/fleetwoodjohnr/sac-car-inventory` (`main`).
-2. **OK to set the repository secrets** `TAURI_SIGNING_PRIVATE_KEY` (from `.release-keys/updater.key`)
+1. **OK to set the repository secrets** `TAURI_SIGNING_PRIVATE_KEY` (from `.release-keys/updater.key`)
    and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty) — and optionally a built-in Google client.
    Back up `.release-keys/` somewhere safe: without it, installed copies can't be updated.
-3. **Create the Google OAuth desktop client** (docs/GOOGLE_SETUP.md, ~10 minutes) and sign in on the
+2. **Create the Google OAuth desktop client** (docs/GOOGLE_SETUP.md, ~10 minutes) and sign in on the
    dealership computer; then run the Google tests in Settings → Google.
-4. **Point the PitStop collection at the app's sheet** when it looks right (docs/BOLT_ON.md), and note
+3. **Point the PitStop collection at the app's sheet** when it looks right (docs/BOLT_ON.md), and note
    how long the website takes to refresh.
-5. Run the Release workflow (by hand first) to build and smoke-test the Windows installers.
+4. Re-run the Release workflow for `v0.1.0` once the secrets are set, to build and smoke-test the Windows installers.
