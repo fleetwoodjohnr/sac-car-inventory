@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 PRODUCT = "Surratt Auto Inventory Manager"
 EXE = "sac-inventory"
@@ -85,11 +86,27 @@ def windows(bundle):
     exe = find_exe([os.path.join(local, PRODUCT), os.path.join(local, "Programs", PRODUCT)])
     self_test(exe)
     run([os.path.join(os.path.dirname(exe), "uninstall.exe"), "/S"])
+    # The NSIS uninstaller relaunches itself from a temp copy and returns at once: wait for it.
+    for _ in range(120):
+        if not os.path.exists(exe):
+            break
+        time.sleep(1)
+    assert not os.path.exists(exe), "the NSIS uninstaller didn't remove the app"
 
     msi = one(f"{bundle}/**/*.msi")
     log = os.path.abspath("msi-install.log")
     run(["msiexec", "/i", msi, "/qn", "/norestart", "/l*v", log])
-    exe = find_exe([os.path.join(pf, PRODUCT)])
+    with open(log, "rb") as f:
+        raw = f.read()
+    lines = raw.decode("utf-16" if raw[:2] == b"\xff\xfe" else "latin-1", errors="replace").splitlines()
+    # The MSI reuses a previous install folder if the registry remembers one: ask the log.
+    dirs = [l.split(" = ", 1)[1].strip() for l in lines if "Property(S): INSTALLDIR = " in l]
+    try:
+        exe = find_exe(dirs[-1:] + [os.path.join(pf, PRODUCT)])
+    except AssertionError:
+        print("\n".join(l for l in lines if "INSTALLDIR" in l or "Return value 3" in l or "Error" in l)[-4000:])
+        raise
+    print("  MSI installed to", os.path.dirname(exe), flush=True)
     self_test(exe)
     run(["msiexec", "/x", msi, "/qn", "/norestart"])
 
