@@ -564,6 +564,13 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
+/// Tests: act as signed in, with a short-lived access token.
+#[cfg(test)]
+pub fn test_sign_in(core: &Core) {
+    *core.google.token.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(("test-token".into(), Instant::now() + std::time::Duration::from_secs(600)));
+}
+
 pub async fn batch_update(core: &Core, spreadsheet: &str, body: &Value) -> AppResult<Value> {
     Ok(call(core, reqwest::Method::POST, &format!("{}/spreadsheets/{}:batchUpdate", core.endpoints.sheets, spreadsheet), Body::Json(body))
         .await?

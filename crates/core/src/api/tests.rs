@@ -60,6 +60,33 @@ impl T {
         Reply { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into())), headers }
     }
 
+    /// A multipart upload of one file (plus optional text fields).
+    async fn upload(&self, path: &str, tok: &str, csrf: &str, file: (&str, &[u8]), fields: &[(&str, &str)]) -> Reply {
+        let boundary = "sacboundary7d1f";
+        let mut body = Vec::new();
+        for (k, v) in fields {
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+        }
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n", file.0).as_bytes());
+        body.extend_from_slice(file.1);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "127.0.0.1:5000")
+            .header("cookie", format!("{COOKIE}={tok}"))
+            .header("x-csrf-token", csrf)
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(Body::from(body))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 50000)));
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        Reply { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into())), headers }
+    }
+
     /// Create the first admin; returns (session token, csrf).
     async fn admin(&self) -> (String, String) {
         let r = self
@@ -263,4 +290,39 @@ async fn template_csv_download_matches_the_sheet_contract() {
     let text = r.body.as_str().unwrap().to_string();
     assert!(text.starts_with("PageSlug,VIN,Year,Make,Model,Trim,Title,Price,Mileage,StockNumber,"));
     assert!(text.lines().next().unwrap().ends_with("Status,ImagePreview"));
+}
+
+#[tokio::test]
+async fn large_imports_and_backup_restores_are_accepted() {
+    let t = setup();
+    let (tok, csrf) = t.admin().await;
+    // A 3 MB CSV (well over axum's 2 MB default).
+    let mut csv = String::from("VIN,Make,Description\n1HGCM82633A004352,Honda,");
+    csv.push_str(&"x".repeat(3 * 1024 * 1024));
+    csv.push('\n');
+    let opts = r#"{"mapping":["vin","make",""]}"#;
+    let r = t.upload("/api/import/commit", &tok, &csrf, ("big.csv", csv.as_bytes()), &[("options", opts)]).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["created"], 1);
+
+    // A backup holding a 3 MB photo, restored by upload.
+    let photo_dir = t.core.paths.photos().join("v1");
+    std::fs::create_dir_all(&photo_dir).unwrap();
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let big: Vec<u8> = (0..3 * 1024 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    std::fs::write(photo_dir.join("big.jpg"), &big).unwrap();
+    let zip = crate::backup_jobs::create(&t.core, &crate::audit::Actor::system(), "manual").unwrap();
+    std::fs::remove_dir_all(&photo_dir).unwrap();
+    let bytes = std::fs::read(&zip).unwrap();
+    assert!(bytes.len() > 2 * 1024 * 1024);
+    let r = t.upload("/api/backups/upload-restore", &tok, &csrf, ("backup.zip", &bytes), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(std::fs::read(photo_dir.join("big.jpg")).unwrap(), big);
 }

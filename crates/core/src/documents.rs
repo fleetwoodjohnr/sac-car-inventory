@@ -421,10 +421,8 @@ pub fn fill(template: &[u8], v: &Vehicle, dealer: &settings::Dealership, t: &Ter
         ("BaseFont", Object::Name(b"Helvetica".to_vec())),
         ("Encoding", Object::Name(b"WinAnsiEncoding".to_vec())),
     ]));
-    let mut drop_pages = vec![];
-    for (n, page_id, section, widgets) in &lay.pages {
+    for (_, page_id, section, widgets) in &lay.pages {
         if section != front && section != "BG-Back" {
-            drop_pages.push(*n);
             continue;
         }
         let mut ops = String::from("Q q 0 g 0 G\n");
@@ -498,7 +496,34 @@ pub fn fill(template: &[u8], v: &Vehicle, dealer: &settings::Dealership, t: &Ter
     catalog.remove(b"NeedsRendering");
     catalog.remove(b"Names");
     catalog.remove(b"OpenAction");
-    doc.delete_pages(&drop_pages);
+    // The English file is ordered As-Is, back, Implied; Spanish As-Is, Implied, back. Rebuild
+    // the page list as front then back.
+    let pick =
+        |s: &str| lay.pages.iter().find(|p| p.2 == s).map(|p| p.1).ok_or_else(|| AppError::Other(format!("the form has no {s} page")));
+    let kept = [pick(front)?, pick("BG-Back")?];
+    let root = doc.catalog().map_err(pdf_err)?.get(b"Pages").and_then(Object::as_reference).map_err(pdf_err)?;
+    for id in kept {
+        // Keep anything the page inherited from an intermediate node.
+        for key in [&b"MediaBox"[..], b"CropBox", b"Rotate"] {
+            if doc.get_dictionary(id).map_err(pdf_err)?.has(key) {
+                continue;
+            }
+            let mut parent = doc.get_dictionary(id).map_err(pdf_err)?.get(b"Parent").and_then(Object::as_reference).ok();
+            while let Some(pid) = parent {
+                let pd = doc.get_dictionary(pid).map_err(pdf_err)?;
+                if let Ok(v) = pd.get(key) {
+                    let v = v.clone();
+                    doc.get_dictionary_mut(id).map_err(pdf_err)?.set(key, v);
+                    break;
+                }
+                parent = pd.get(b"Parent").and_then(Object::as_reference).ok();
+            }
+        }
+        doc.get_dictionary_mut(id).map_err(pdf_err)?.set("Parent", Object::Reference(root));
+    }
+    let pages = doc.get_dictionary_mut(root).map_err(pdf_err)?;
+    pages.set("Kids", kept.iter().map(|id| Object::Reference(*id)).collect::<Vec<_>>());
+    pages.set("Count", 2);
     doc.prune_objects();
     doc.compress();
     let mut out = vec![];
@@ -751,6 +776,36 @@ mod tests {
         let text = text_of(&pdf);
         if !text.is_empty() {
             assert!(text.contains("Motor y transmisión") && text.contains("GUÍA DEL COMPRADOR"), "{text}");
+        }
+    }
+
+    fn page_text(pdf: &[u8], page: u32) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.pdf");
+        std::fs::write(&p, pdf).unwrap();
+        let n = page.to_string();
+        let o = std::process::Command::new("pdftotext").args(["-f", &n, "-l", &n, "-layout"]).arg(&p).arg("-").output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+    }
+
+    #[test]
+    fn every_language_and_version_prints_front_then_back() {
+        // (language, version, heading that must be on page 1, heading that must not)
+        let cases = [
+            ("en", "as_is", "AS IS - NO DEALER WARRANTY", "IMPLIED WARRANTIES ONLY"),
+            ("en", "implied", "IMPLIED WARRANTIES ONLY", "AS IS - NO DEALER WARRANTY"),
+            ("es", "as_is", "COMO ESTÁ", "SOLO GARANTÍAS IMPLÍCITAS"),
+            ("es", "implied", "SOLO GARANTÍAS IMPLÍCITAS", "COMO ESTÁ"),
+        ];
+        for (lang, version, want, not) in cases {
+            let tpl = BUNDLED.iter().find(|b| b.0 == lang).unwrap().2;
+            let pdf = fill(tpl, &vehicle(), &dealer(), &Terms { language: lang.into(), version: version.into(), ..terms() }).unwrap();
+            assert_eq!(load(&pdf).unwrap().get_pages().len(), 2);
+            let Some(front) = page_text(&pdf, 1) else { return }; // pdftotext not installed
+            let back = page_text(&pdf, 2).unwrap();
+            assert!(front.contains(want) && !front.contains(not), "{lang} {version} page 1:\n{front}");
+            assert!(front.contains("1HGCM82633A004352"), "{lang} {version}");
+            assert!(back.contains("Surratt Auto") && !back.contains("1HGCM82633A004352"), "{lang} {version} page 2:\n{back}");
         }
     }
 

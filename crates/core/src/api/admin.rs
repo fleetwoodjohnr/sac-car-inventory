@@ -57,7 +57,8 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/backups", get(backups).post(backup_now))
         .route("/api/backups/{name}", get(backup_download))
         .route("/api/backups/{name}/restore", post(backup_restore))
-        .route("/api/backups/upload-restore", post(backup_upload_restore))
+        // No size limit: streamed to disk, administrators only, on this computer only.
+        .route("/api/backups/upload-restore", post(backup_upload_restore).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/audit", get(audit_search))
         .route("/api/audit.csv", get(audit_csv))
         .route("/api/updates", get(update_check))
@@ -581,12 +582,26 @@ async fn backup_restore(State(core): S, me: Me, _l: Local, Path(name): Path<Stri
 
 async fn backup_upload_restore(State(core): S, me: Me, _l: Local, mut mp: Multipart) -> J {
     me.require("backups.manage")?;
-    let field = mp.next_field().await.map_err(|e| AppError::msg(e.to_string()))?.ok_or_else(|| AppError::msg("Choose a backup file."))?;
-    let bytes = field.bytes().await.map_err(|e| AppError::msg(e.to_string()))?;
+    let mut field =
+        mp.next_field().await.map_err(|e| AppError::msg(e.to_string()))?.ok_or_else(|| AppError::msg("Choose a backup file."))?;
     let dir = core.paths.backups().join("uploaded");
     std::fs::create_dir_all(&dir)?;
     let p = dir.join(format!("uploaded-{}.zip", crate::db::new_id()));
-    std::fs::write(&p, &bytes)?;
+    // Backups with photos can be gigabytes: write to disk as it arrives.
+    let written = async {
+        use tokio::io::AsyncWriteExt;
+        let mut f = tokio::fs::File::create(&p).await?;
+        while let Some(chunk) = field.chunk().await.map_err(|e| AppError::msg(format!("Upload interrupted: {e}")))? {
+            f.write_all(&chunk).await?;
+        }
+        f.flush().await?;
+        Ok::<_, AppError>(())
+    }
+    .await;
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&p);
+        return Err(e);
+    }
     let r = restore_from(core, &me, p.clone()).await;
     let _ = std::fs::remove_file(&p);
     r

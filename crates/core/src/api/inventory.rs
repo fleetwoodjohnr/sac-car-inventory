@@ -25,6 +25,7 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/vehicles/{id}/documents/signed", post(upload_signed))
         .route("/api/scan", post(scan))
         .route("/api/import/preview", post(import_preview))
+        .route("/api/import/commit", post(import_commit))
         .layer(DefaultBodyLimit::max(UPLOAD_LIMIT));
     Router::new()
         .merge(uploads)
@@ -68,7 +69,6 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/documents/templates/check", post(doc_templates_check))
         .route("/api/documents/templates/{id}/approve", post(doc_template_approve))
         .route("/api/export", get(export_vehicles))
-        .route("/api/import/commit", post(import_commit))
         .route("/api/sync", get(sync_status))
         .route("/api/sync/run", post(sync_run))
         .route("/api/sync/retry-all", post(sync_retry_all))

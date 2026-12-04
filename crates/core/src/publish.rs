@@ -710,4 +710,112 @@ mod tests {
         assert_eq!(r.len(), 2, "column 2 (custom) is skipped, never overwritten");
         assert_eq!(slugify("2003 Honda Accord EX SA-1001"), "2003-honda-accord-ex-sa-1001");
     }
+
+    /// The whole write to the live website feed, against a fake Sheets API: rows are matched by
+    /// VIN, only rows this app wrote are removed, a person's rows are never touched, private
+    /// values never leave, and a vehicle whose photos are still uploading waits.
+    #[tokio::test]
+    async fn reconcile_writes_only_what_it_should() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let mut core = Core::memory(tempfile::tempdir().unwrap().keep()).unwrap();
+        core.endpoints.point_at(&server.uri());
+        let core = Arc::new(core);
+        google::test_sign_in(&core);
+        let who = crate::audit::Actor::system();
+        let (vin_h, vin_a, vin_b, vin_c, vin_d, vin_e) =
+            ("HUMANROW000000001", "AAAAAAAAAAAAAAAA1", "BBBBBBBBBBBBBBBB1", "CCCCCCCCCCCCCCCC1", "DDDDDDDDDDDDDDDD1", "EEEEEEEEEEEEEEEE1");
+        let ids: Vec<String> = core
+            .tx(|c| {
+                let mut g = settings::google(c)?;
+                (g.spreadsheet_id, g.sheet_title, g.sheet_id) = ("S1".into(), "Inventory".into(), Some(7));
+                settings::save_google(c, &g)?;
+                let mut w = settings::website(c)?;
+                w.min_photos = 0;
+                settings::save_website(c, &w)?;
+                let mut ids = vec![];
+                // (vin, status, published, synced_vin)
+                for (vin, status, published, synced) in [
+                    (vin_a, "available", true, Some(vin_a)),
+                    (vin_b, "available", true, None),
+                    (vin_c, "sold", true, Some(vin_c)),
+                    (vin_d, "available", true, None),
+                    (vin_e, "draft", false, None),
+                ] {
+                    let v = crate::vehicles::create(
+                        c,
+                        &who,
+                        &crate::vehicles::Input {
+                            make: Some("Honda".into()),
+                            asking_price: Some(Some("4995".into())),
+                            purchase_price: Some(Some("1234.56".into())),
+                            notes: Some("SECRET-NOTE".into()),
+                            ..Default::default()
+                        },
+                    )?;
+                    c.execute(
+                        "UPDATE vehicles SET vin = ?1, status = ?2, published = ?3, synced_vin = ?4, synced_at = CASE WHEN ?4 IS NULL THEN NULL ELSE '2026-01-01T00:00:00.000Z' END WHERE id = ?5",
+                        rusqlite::params![vin, status, published, synced, v.id],
+                    )?;
+                    ids.push(v.id);
+                }
+                Ok(ids)
+            })
+            .unwrap();
+        // D has a photo that hasn't been put online yet.
+        let mut png = vec![];
+        image::DynamicImage::new_rgb8(40, 30).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let rendered = crate::photos::render_web(&png, 0, None).unwrap();
+        core.tx(|c| crate::photos::add(c, &core.paths, &who, &ids[3], "d.png", &png, rendered)).unwrap();
+
+        let headers = template_headers();
+        let vin_col = headers.iter().position(|h| h == "VIN").unwrap();
+        let row = |vin: &str| {
+            let mut r = vec![String::new(); headers.len()];
+            r[vin_col] = vin.to_string();
+            r
+        };
+        // Row 1 a person's, row 2 ours (A), row 3 ours (C, now sold), row 4 a person's row for E.
+        let values = json!({"values": [headers, row(vin_h), row(vin_a), row(vin_c), row(vin_e)]});
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/sheets/v4/spreadsheets/S1/values/.*"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(values))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/sheets/v4/spreadsheets/S1:batchUpdate"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+
+        let out = reconcile(&core, &ids).await.unwrap();
+        assert!(matches!(out[&ids[3]], Ok(Outcome::Wait(..))), "photos pending: wait");
+        let sent: Vec<Value> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with(":batchUpdate"))
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(sent.len(), 1, "one batch");
+        let body = sent[0].to_string();
+        assert!(!body.contains("1234.56") && !body.contains("SECRET"), "private values never leave: {body}");
+        let reqs = sent[0]["requests"].as_array().unwrap();
+        let kind = |r: &Value| r.as_object().unwrap().keys().next().unwrap().clone();
+        let kinds: Vec<String> = reqs.iter().map(kind).collect();
+        let last_update = kinds.iter().rposition(|k| k == "updateCells").unwrap();
+        let first_delete = kinds.iter().position(|k| k == "deleteDimension").unwrap();
+        assert!(last_update < first_delete, "{kinds:?}");
+        let updated_rows: Vec<i64> = reqs.iter().filter_map(|r| r["updateCells"]["start"]["rowIndex"].as_i64()).collect();
+        assert!(!updated_rows.is_empty() && updated_rows.iter().all(|r| *r == 2), "A's row by VIN: {updated_rows:?}");
+        let deleted: Vec<i64> = reqs.iter().filter_map(|r| r["deleteDimension"]["range"]["startIndex"].as_i64()).collect();
+        assert_eq!(deleted, vec![3], "only the sold vehicle's row the app wrote; never rows 1 or 4");
+        let appended = reqs.iter().find(|r| r.get("appendCells").is_some()).unwrap().to_string();
+        assert!(appended.contains(vin_b) && !appended.contains(vin_d), "B is added, D waits");
+        assert!(appended.contains("Available"));
+        let (a, c) = core.read(|c| Ok((crate::vehicles::get(c, &ids[0])?, crate::vehicles::get(c, &ids[2])?))).unwrap();
+        assert_eq!((a.web_state.as_str(), c.web_state.as_str()), ("awaiting_refresh", "unpublished"));
+    }
 }
