@@ -1,0 +1,384 @@
+//! The durable synchronization queue. Jobs live in SQLite, so they survive restarts and work
+//! resumes when the internet comes back.
+//!
+//! * One open job per (kind, target): asking again coalesces into it.
+//! * Jobs read the record's state when they run, never a snapshot from when they were queued,
+//!   so an old job can't republish a vehicle that was sold or deleted since.
+//! * Offline and "Google not connected" don't use up attempts; other errors back off
+//!   exponentially and give up after the configured number of attempts (manual retry restarts).
+
+use crate::db;
+use crate::error::{AppError, AppResult};
+use crate::state::Core;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const DRIVE_FOLDER: &str = "drive_folder";
+pub const PHOTO: &str = "photo_upload";
+pub const SHEET: &str = "sheet_vehicle";
+pub const DOCUMENT: &str = "document_upload";
+pub const VIN_REPORT: &str = "vin_report_upload";
+pub const BACKUP: &str = "backup_upload";
+pub const VERIFY: &str = "verify_live";
+
+pub fn label(kind: &str) -> &'static str {
+    match kind {
+        DRIVE_FOLDER => "Vehicle folder in Google Drive",
+        PHOTO => "Photo upload",
+        SHEET => "Website listing (Google Sheets)",
+        DOCUMENT => "Document upload",
+        VIN_REPORT => "VIN report upload",
+        BACKUP => "Backup upload",
+        VERIFY => "Website check",
+        _ => "Job",
+    }
+}
+
+/// Queue (or re-queue) work. Safe to call inside any transaction.
+pub fn enqueue(conn: &Connection, kind: &str, target: &str) -> AppResult<()> {
+    let now = db::now();
+    conn.execute(
+        "INSERT INTO sync_jobs (id, kind, target_id, status, next_attempt_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'queued', ?4, ?4, ?4)
+         ON CONFLICT(kind, target_id) WHERE status IN ('queued', 'running', 'failed')
+         DO UPDATE SET status = CASE WHEN status = 'running' THEN 'running' ELSE 'queued' END,
+                       attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END,
+                       next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at",
+        params![db::new_id(), kind, target, now],
+    )?;
+    Ok(())
+}
+
+/// A vehicle changed: work out whether the website needs updating and say so on the vehicle.
+pub fn vehicle_changed(conn: &Connection, id: &str) -> AppResult<()> {
+    let v = crate::vehicles::get(conn, id)?;
+    let has_row: bool = db::exists(conn, "SELECT 1 FROM vehicles WHERE id = ?1 AND synced_vin IS NOT NULL", [id])?;
+    if v.wants_listing() || has_row {
+        enqueue(conn, SHEET, id)?;
+        conn.execute("UPDATE vehicles SET web_state = 'pending_sync', web_error = NULL WHERE id = ?1", [id])?;
+    } else {
+        let state = if v.synced_at.is_some() { "unpublished" } else { "saved_locally" };
+        conn.execute("UPDATE vehicles SET web_state = ?1, web_error = NULL WHERE id = ?2", params![state, id])?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Debug)]
+pub struct Job {
+    pub id: String,
+    pub kind: String,
+    pub label: &'static str,
+    pub target_id: String,
+    pub target: Option<String>,
+    pub status: String,
+    pub attempts: i64,
+    pub next_attempt_at: String,
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub fn jobs(conn: &Connection, status: &str, limit: i64) -> AppResult<Vec<Job>> {
+    let mut st = conn.prepare(
+        "SELECT j.id, j.kind, j.target_id, j.status, j.attempts, j.next_attempt_at, j.last_error, j.created_at, j.updated_at,
+                COALESCE(v.stock_number || ' ' || COALESCE(v.year, '') || ' ' || v.make || ' ' || v.model,
+                         (SELECT v2.stock_number || ' photo' FROM vehicle_photos p JOIN vehicles v2 ON v2.id = p.vehicle_id WHERE p.id = j.target_id),
+                         (SELECT v3.stock_number || ' document' FROM vehicle_documents d JOIN vehicles v3 ON v3.id = d.vehicle_id WHERE d.id = j.target_id))
+         FROM sync_jobs j LEFT JOIN vehicles v ON v.id = j.target_id
+         WHERE (?1 = 'all' OR j.status = ?1 OR (?1 = 'open' AND j.status IN ('queued', 'running', 'failed')))
+         ORDER BY j.updated_at DESC LIMIT ?2",
+    )?;
+    let rows = st.query_map(params![status, limit.clamp(1, 1000)], |r| {
+        let kind: String = r.get(1)?;
+        Ok(Job {
+            id: r.get(0)?,
+            label: label(&kind),
+            kind,
+            target_id: r.get(2)?,
+            status: r.get(3)?,
+            attempts: r.get(4)?,
+            next_attempt_at: r.get(5)?,
+            last_error: r.get(6)?,
+            created_at: r.get(7)?,
+            updated_at: r.get(8)?,
+            target: r.get(9)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct Summary {
+    pub queued: i64,
+    pub running: i64,
+    pub failed: i64,
+    pub photos_pending: i64,
+    pub done_today: i64,
+    pub last_success: Option<String>,
+    pub online: Option<bool>,
+}
+
+pub fn summary(conn: &Connection) -> AppResult<Summary> {
+    let count = |sql: &str| -> AppResult<i64> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    Ok(Summary {
+        queued: count("SELECT COUNT(*) FROM sync_jobs WHERE status = 'queued'")?,
+        running: count("SELECT COUNT(*) FROM sync_jobs WHERE status = 'running'")?,
+        failed: count("SELECT COUNT(*) FROM sync_jobs WHERE status = 'failed'")?,
+        photos_pending: count("SELECT COUNT(*) FROM sync_jobs WHERE kind = 'photo_upload' AND status IN ('queued', 'running')")?,
+        done_today: conn.query_row("SELECT COUNT(*) FROM sync_history WHERE outcome = 'ok' AND at >= ?1", [&today], |r| r.get(0))?,
+        last_success: conn.query_row("SELECT MAX(at) FROM sync_history WHERE outcome = 'ok'", [], |r| r.get(0))?,
+        online: None,
+    })
+}
+
+pub fn history(conn: &Connection, limit: i64) -> AppResult<Vec<serde_json::Value>> {
+    let mut st = conn.prepare("SELECT kind, target_id, outcome, message, at FROM sync_history ORDER BY at DESC LIMIT ?1")?;
+    let rows = st.query_map([limit.clamp(1, 1000)], |r| {
+        let kind: String = r.get(0)?;
+        Ok(serde_json::json!({"kind": kind, "label": label(&kind), "target_id": r.get::<_, String>(1)?, "outcome": r.get::<_, String>(2)?, "message": r.get::<_, String>(3)?, "at": r.get::<_, String>(4)?}))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn retry(conn: &Connection, id: &str) -> AppResult<()> {
+    let n = conn.execute("UPDATE sync_jobs SET status = 'queued', attempts = 0, next_attempt_at = ?1, updated_at = ?1 WHERE id = ?2 AND status IN ('failed', 'queued')", params![db::now(), id])?;
+    if n == 0 { Err(AppError::not_found("That job")) } else { Ok(()) }
+}
+
+pub fn retry_all(conn: &Connection) -> AppResult<usize> {
+    Ok(conn.execute(
+        "UPDATE sync_jobs SET status = 'queued', attempts = 0, next_attempt_at = ?1, updated_at = ?1 WHERE status IN ('failed', 'queued')",
+        [db::now()],
+    )?)
+}
+
+/// Cancel a queued or failed job. Website listing jobs can't be cancelled: they keep the
+/// public data matching the inventory.
+pub fn cancel(conn: &Connection, id: &str) -> AppResult<()> {
+    let kind: Option<String> =
+        conn.query_row("SELECT kind FROM sync_jobs WHERE id = ?1 AND status IN ('queued', 'failed')", [id], |r| r.get(0)).optional()?;
+    match kind.as_deref() {
+        None => Err(AppError::Conflict("Only waiting or failed jobs can be cancelled.".into())),
+        Some(SHEET) => Err(AppError::Conflict(
+            "Website listing jobs keep the website matching your inventory and can't be cancelled. Unpublish the vehicle instead.".into(),
+        )),
+        Some(_) => {
+            conn.execute("UPDATE sync_jobs SET status = 'cancelled', updated_at = ?1 WHERE id = ?2", params![db::now(), id])?;
+            Ok(())
+        }
+    }
+}
+
+/// Everything that should be online, queued again (after reconnecting Google, say).
+pub fn resync_all(conn: &Connection) -> AppResult<usize> {
+    let ids: Vec<String> = {
+        let mut st = conn.prepare("SELECT id FROM vehicles WHERE (published = 1 AND status = 'available' AND archived_at IS NULL AND deleted_at IS NULL) OR synced_vin IS NOT NULL")?;
+        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for id in &ids {
+        vehicle_changed(conn, id)?;
+    }
+    let photos: Vec<String> = {
+        let mut st = conn.prepare("SELECT p.id FROM vehicle_photos p JOIN vehicles v ON v.id = p.vehicle_id WHERE v.deleted_at IS NULL AND (p.url_verified_at IS NULL OR p.uploaded_web_sha256 IS NOT p.web_sha256)")?;
+        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for p in &photos {
+        enqueue(conn, PHOTO, p)?;
+    }
+    Ok(ids.len() + photos.len())
+}
+
+/// What a job run said.
+pub enum Outcome {
+    Done(String),
+    /// Not ready yet (photos still uploading); try again after the delay without counting.
+    Wait(Duration, String),
+}
+
+fn backoff(attempts: i64) -> Duration {
+    Duration::from_secs((30u64 << attempts.clamp(0, 7) as u32).min(3600))
+}
+
+fn finish(core: &Core, id: &str, kind: &str, target: &str, started: &str, r: &AppResult<Outcome>, max_attempts: i64) -> AppResult<()> {
+    core.tx(|c| {
+        let attempts: i64 = c.query_row("SELECT attempts FROM sync_jobs WHERE id = ?1", [id], |r| r.get(0))?;
+        let changed: bool = db::exists(c, "SELECT 1 FROM sync_jobs WHERE id = ?1 AND updated_at > ?2", params![id, started])?;
+        let at = |d: Duration| (chrono::Utc::now() + chrono::Duration::from_std(d).unwrap_or_default()).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let hist = |outcome: &str, msg: &str| {
+            c.execute(
+                "INSERT INTO sync_history (id, job_id, kind, target_id, outcome, message, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![db::new_id(), id, kind, target, outcome, msg, db::now()],
+            )
+        };
+        match r {
+            Ok(Outcome::Done(msg)) => {
+                hist("ok", msg)?;
+                // Asked again while running: run once more with the newest state.
+                let status = if changed { "queued" } else { "done" };
+                c.execute("UPDATE sync_jobs SET status = ?1, last_error = NULL, attempts = 0, updated_at = ?2 WHERE id = ?3", params![status, db::now(), id])?;
+            }
+            Ok(Outcome::Wait(d, msg)) => {
+                c.execute("UPDATE sync_jobs SET status = 'queued', last_error = ?1, next_attempt_at = ?2, updated_at = ?3 WHERE id = ?4", params![msg, at(*d), started, id])?;
+            }
+            Err(e) => {
+                let soft = matches!(e, AppError::Provider { offline: true, .. }) || crate::google::is_not_connected(e);
+                let msg = e.to_string();
+                if soft {
+                    c.execute("UPDATE sync_jobs SET status = 'queued', last_error = ?1, next_attempt_at = ?2, updated_at = ?3 WHERE id = ?4", params![msg, at(Duration::from_secs(120)), started, id])?;
+                    hist("retry", &msg)?;
+                } else if attempts + 1 >= max_attempts {
+                    c.execute("UPDATE sync_jobs SET status = 'failed', attempts = attempts + 1, last_error = ?1, updated_at = ?2 WHERE id = ?3", params![msg, db::now(), id])?;
+                    hist("failed", &msg)?;
+                    if kind == SHEET {
+                        c.execute("UPDATE vehicles SET web_state = 'failed', web_error = ?1 WHERE id = ?2", params![msg, target])?;
+                    }
+                } else {
+                    c.execute(
+                        "UPDATE sync_jobs SET status = 'queued', attempts = attempts + 1, last_error = ?1, next_attempt_at = ?2, updated_at = ?3 WHERE id = ?4",
+                        params![msg, at(backoff(attempts)), started, id],
+                    )?;
+                    hist("retry", &msg)?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Run one job. Separated so tests can drive the queue without the background loop.
+async fn run_one(core: &Arc<Core>, kind: &str, target: &str) -> AppResult<Outcome> {
+    match kind {
+        DRIVE_FOLDER => crate::drive_sync::vehicle_folder(core, target).await,
+        PHOTO => crate::drive_sync::photo(core, target).await,
+        DOCUMENT => crate::drive_sync::document(core, target).await,
+        VIN_REPORT => crate::drive_sync::vin_report(core, target).await,
+        BACKUP => crate::drive_sync::backup(core, target).await,
+        VERIFY => crate::publish::verify_live(core, target).await,
+        _ => Err(AppError::Other(format!("Unknown job kind {kind}"))),
+    }
+}
+
+/// Process every job that is due now. Sheet jobs go to Google in one batch.
+pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
+    let max_attempts = core.read(|c| Ok(crate::settings::app(c)?.sync_max_attempts as i64))?.max(1);
+    let due: Vec<(String, String, String)> = core.tx(|c| {
+        // A job "running" here belongs to a run that never finished (the app was closed).
+        c.execute(
+            "UPDATE sync_jobs SET status = 'queued' WHERE status = 'running' AND updated_at < ?1",
+            [(chrono::Utc::now() - chrono::Duration::minutes(30)).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()],
+        )?;
+        let mut st = c.prepare(
+            "SELECT id, kind, target_id FROM sync_jobs WHERE status = 'queued' AND next_attempt_at <= ?1 ORDER BY created_at LIMIT 200",
+        )?;
+        let rows = st.query_map([db::now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    if due.is_empty() {
+        return Ok(0);
+    }
+    let started = db::now();
+    core.tx(|c| {
+        for (id, _, _) in &due {
+            c.execute("UPDATE sync_jobs SET status = 'running' WHERE id = ?1", [id])?;
+        }
+        Ok(())
+    })?;
+    // Folders and photos first: listings wait for their photos.
+    let order = [DRIVE_FOLDER, PHOTO, DOCUMENT, VIN_REPORT, BACKUP, VERIFY];
+    for kind in order {
+        for (id, k, target) in due.iter().filter(|(_, k, _)| k == kind) {
+            let r = run_one(core, k, target).await;
+            if let Err(e) = &r {
+                tracing::warn!("{}: {e}", label(k));
+            }
+            finish(core, id, k, target, &started, &r, max_attempts)?;
+            core.emit("sync", Some(target));
+        }
+    }
+    let sheet: Vec<&(String, String, String)> = due.iter().filter(|(_, k, _)| k == SHEET).collect();
+    if !sheet.is_empty() {
+        let targets: Vec<String> = sheet.iter().map(|(_, _, t)| t.clone()).collect();
+        let results = crate::publish::reconcile(core, &targets).await;
+        for (id, k, target) in sheet {
+            let r = match &results {
+                Ok(map) => map
+                    .get(target)
+                    .map(|r| match r {
+                        Ok(o) => Ok(match o {
+                            Outcome::Done(m) => Outcome::Done(m.clone()),
+                            Outcome::Wait(d, m) => Outcome::Wait(*d, m.clone()),
+                        }),
+                        Err(e) => Err(AppError::provider(e.clone())),
+                    })
+                    .unwrap_or_else(|| Ok(Outcome::Done("Nothing to change".into()))),
+                Err(e) => Err(match e {
+                    AppError::Provider { message, offline } => AppError::Provider { message: message.clone(), offline: *offline },
+                    other => AppError::Other(other.to_string()),
+                }),
+            };
+            finish(core, id, k, target, &started, &r, max_attempts)?;
+            core.emit("vehicles", Some(target));
+        }
+    }
+    core.emit("sync", None);
+    Ok(due.len())
+}
+
+/// The background loop: runs due jobs, then sleeps until woken or the next interval.
+pub async fn worker(core: Arc<Core>) {
+    loop {
+        let app = core.read(crate::settings::app).unwrap_or_default();
+        if app.auto_sync {
+            if let Err(e) = run_due(&core).await {
+                tracing::warn!("sync: {e}");
+            }
+            if let Err(e) = crate::backup_jobs::maybe_auto_backup(&core) {
+                tracing::warn!("auto backup: {e}");
+            }
+        }
+        let wait = Duration::from_secs(20);
+        tokio::select! {
+            _ = core.sync_wake.notified() => {}
+            _ = tokio::time::sleep(wait) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_coalesces_and_retry_resets() {
+        let conn = db::open_memory().unwrap();
+        enqueue(&conn, PHOTO, "p1").unwrap();
+        enqueue(&conn, PHOTO, "p1").unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sync_jobs", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        conn.execute("UPDATE sync_jobs SET status = 'failed', attempts = 9", []).unwrap();
+        enqueue(&conn, PHOTO, "p1").unwrap();
+        let (s, a): (String, i64) = conn.query_row("SELECT status, attempts FROM sync_jobs", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((s.as_str(), a), ("queued", 0));
+        conn.execute("UPDATE sync_jobs SET status = 'done'", []).unwrap();
+        enqueue(&conn, PHOTO, "p1").unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sync_jobs", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "a finished job stays in history; new work gets a new job");
+    }
+
+    #[test]
+    fn listing_jobs_cannot_be_cancelled() {
+        let conn = db::open_memory().unwrap();
+        enqueue(&conn, SHEET, "v1").unwrap();
+        let id: String = conn.query_row("SELECT id FROM sync_jobs", [], |r| r.get(0)).unwrap();
+        assert!(cancel(&conn, &id).is_err());
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        assert_eq!(backoff(0), Duration::from_secs(30));
+        assert_eq!(backoff(3), Duration::from_secs(240));
+        assert_eq!(backoff(20), Duration::from_secs(3600));
+    }
+}

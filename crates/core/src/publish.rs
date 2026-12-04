@@ -1,0 +1,713 @@
+//! The public inventory feed: Google Sheets rows for the BOLT ON / PitStop dynamic collection.
+//!
+//! * A strict allowlist ([`PUBLIC_FIELDS`]) is the only source of cell values; costs, notes,
+//!   customer data and private Drive links have no entry, so they can't be mapped or written.
+//! * Rows are found by VIN (re-read on every sync), never by row number.
+//! * The production widget shows only rows whose Status is "available" and drops rows without
+//!   a VIN or title, so listed vehicles get Status = Available and every other vehicle's row is
+//!   removed. A sheet update is "awaiting website refresh", never "live" on its own.
+//!
+//! ponytail: rows are located from a fresh read just before one batchUpdate; a person editing
+//! the sheet in that ~second could shift rows. Use Sheets developer metadata as row tags if
+//! people edit the sheet by hand while the app syncs.
+
+use crate::db;
+use crate::error::{AppError, AppResult};
+use crate::google;
+use crate::settings;
+use crate::state::Core;
+use crate::sync::Outcome;
+use crate::vehicles::Vehicle;
+use rusqlite::{Connection, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const TEMPLATE_CSV: &str = include_str!("../../../templates/inventory-template.csv");
+
+/// (field, label). Everything that may ever be published. Nothing private is listed.
+pub const PUBLIC_FIELDS: &[(&str, &str)] = &[
+    ("vehicle_id", "Vehicle ID (permanent)"),
+    ("page_slug", "Page slug"),
+    ("vin", "VIN"),
+    ("year", "Year"),
+    ("make", "Make"),
+    ("model", "Model"),
+    ("trim", "Trim"),
+    ("title", "Title"),
+    ("price", "Asking price"),
+    ("mileage", "Mileage"),
+    ("stock_number", "Stock number"),
+    ("body_style", "Body style"),
+    ("engine", "Engine"),
+    ("transmission", "Transmission"),
+    ("drivetrain", "Drivetrain"),
+    ("fuel_type", "Fuel type"),
+    ("exterior_color", "Exterior color"),
+    ("interior_color", "Interior color"),
+    ("doors", "Doors"),
+    ("description", "Description (with features)"),
+    ("short_description", "Short description"),
+    ("features", "Features"),
+    ("promo_text", "Promotional text"),
+    ("main_photo", "Main photo"),
+    ("photo_2", "Photo 2"),
+    ("photo_3", "Photo 3"),
+    ("photo_4", "Photo 4"),
+    ("photo_5", "Photo 5"),
+    ("photo_6", "Photo 6"),
+    ("photo_7", "Photo 7"),
+    ("photo_8", "Photo 8"),
+    ("photo_9", "Photo 9"),
+    ("photo_10", "Photo 10"),
+    ("gallery", "All photos (one per line)"),
+    ("image_preview", "Image preview (=IMAGE formula)"),
+    ("status", "Status"),
+    ("page_url", "Vehicle page address"),
+    ("date_added", "Date added"),
+    ("last_updated", "Last updated"),
+];
+
+/// The default mapping, matching the dealership's sheet headers.
+pub const DEFAULT_MAPPING: &[(&str, &str)] = &[
+    ("page_slug", "PageSlug"),
+    ("vin", "VIN"),
+    ("year", "Year"),
+    ("make", "Make"),
+    ("model", "Model"),
+    ("trim", "Trim"),
+    ("title", "Title"),
+    ("price", "Price"),
+    ("mileage", "Mileage"),
+    ("stock_number", "StockNumber"),
+    ("body_style", "BodyStyle"),
+    ("engine", "Engine"),
+    ("transmission", "Transmission"),
+    ("drivetrain", "Drivetrain"),
+    ("fuel_type", "FuelType"),
+    ("exterior_color", "ExteriorColor"),
+    ("interior_color", "InteriorColor"),
+    ("description", "Description"),
+    ("main_photo", "MainPhoto"),
+    ("photo_2", "Photo2"),
+    ("photo_3", "Photo3"),
+    ("photo_4", "Photo4"),
+    ("photo_5", "Photo5"),
+    ("photo_6", "Photo6"),
+    ("status", "Status"),
+    ("image_preview", "ImagePreview"),
+];
+
+pub fn template_headers() -> Vec<String> {
+    TEMPLATE_CSV.lines().next().unwrap_or_default().split(',').map(|s| s.trim().to_string()).collect()
+}
+
+pub fn mapping(conn: &Connection) -> AppResult<Vec<(String, String)>> {
+    let mut st = conn.prepare("SELECT field, column_name FROM spreadsheet_mappings ORDER BY rowid")?;
+    let m: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    Ok(if m.is_empty() { DEFAULT_MAPPING.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() } else { m })
+}
+
+pub fn save_mapping(conn: &Connection, m: &[(String, String)]) -> AppResult<()> {
+    let mut seen_cols = vec![];
+    for (field, col) in m {
+        if !PUBLIC_FIELDS.iter().any(|(f, _)| f == field) {
+            // The allowlist is enforced here too: nothing else can be mapped.
+            return Err(AppError::msg(format!("“{field}” can't be published.")));
+        }
+        let key = norm(col);
+        if key.is_empty() {
+            return Err(AppError::msg(format!("Choose a column for {field}.")));
+        }
+        if seen_cols.contains(&key) {
+            return Err(AppError::msg(format!("The column “{col}” is used twice.")));
+        }
+        seen_cols.push(key);
+    }
+    if !m.iter().any(|(f, _)| f == "vin") {
+        return Err(AppError::msg("Map the VIN: it's how the app finds each vehicle's row."));
+    }
+    conn.execute("DELETE FROM spreadsheet_mappings", [])?;
+    for (f, c) in m {
+        conn.execute("INSERT INTO spreadsheet_mappings (field, column_name) VALUES (?1, ?2)", params![f, c.trim()])?;
+    }
+    Ok(())
+}
+
+/// Header matching ignores case, spaces and punctuation ("Stock #" = "stock").
+pub fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+pub fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').chars().take(80).collect()
+}
+
+/// One cell's value, typed for Sheets (numbers stay numbers; the preview is a formula).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Cell {
+    Text(String),
+    Number(f64),
+    Formula(String),
+}
+
+impl Cell {
+    fn json(&self) -> Value {
+        match self {
+            Cell::Text(s) => json!({"userEnteredValue": {"stringValue": s}}),
+            Cell::Number(n) => json!({"userEnteredValue": {"numberValue": n}}),
+            Cell::Formula(f) => json!({"userEnteredValue": {"formulaValue": f}}),
+        }
+    }
+    pub fn display(&self) -> String {
+        match self {
+            Cell::Text(s) | Cell::Formula(s) => s.clone(),
+            Cell::Number(n) => {
+                if n.fract() == 0.0 {
+                    format!("{n:.0}")
+                } else {
+                    n.to_string()
+                }
+            }
+        }
+    }
+}
+
+/// Values for every public field of a listed vehicle. Built from an explicit list of public
+/// vehicle attributes; private ones are never read here.
+pub fn public_values(
+    v: &Vehicle,
+    features: &[String],
+    photos: &[String],
+    slug: &str,
+    available_status: &str,
+    page_url: &str,
+) -> HashMap<&'static str, Cell> {
+    let t = |s: &str| Cell::Text(s.to_string());
+    let mut m: HashMap<&'static str, Cell> = HashMap::new();
+    m.insert("vehicle_id", t(&v.id));
+    m.insert("page_slug", t(slug));
+    m.insert("vin", t(&v.vin));
+    m.insert("year", v.year.map(|y| Cell::Number(y as f64)).unwrap_or(t("")));
+    m.insert("make", t(&v.make));
+    m.insert("model", t(&v.model));
+    m.insert("trim", t(&v.trim));
+    m.insert("title", t(&v.title));
+    m.insert(
+        "price",
+        db::parse_money(v.asking_price.as_deref()).and_then(|d| d.to_string().parse::<f64>().ok()).map(Cell::Number).unwrap_or(t("")),
+    );
+    m.insert("mileage", v.mileage.map(|x| Cell::Number(x as f64)).unwrap_or(t("")));
+    m.insert("stock_number", t(&v.stock_number));
+    m.insert("body_style", t(&v.body_style));
+    m.insert("engine", t(&v.engine));
+    m.insert("transmission", t(&v.transmission));
+    m.insert("drivetrain", t(&v.drivetrain));
+    m.insert("fuel_type", t(&v.fuel_type));
+    m.insert("exterior_color", t(&v.exterior_color));
+    m.insert("interior_color", t(&v.interior_color));
+    m.insert("doors", v.doors.map(|d| Cell::Number(d as f64)).unwrap_or(t("")));
+    let base = if v.description.is_empty() { v.short_description.clone() } else { v.description.clone() };
+    let desc = if features.is_empty() { base } else { format!("{base}\n\nFeatures: {}", features.join(", ")).trim().to_string() };
+    m.insert("description", t(&desc));
+    m.insert("short_description", t(&v.short_description));
+    m.insert("features", t(&features.join(", ")));
+    m.insert("promo_text", t(&v.promo_text));
+    const SLOTS: [&str; 10] =
+        ["main_photo", "photo_2", "photo_3", "photo_4", "photo_5", "photo_6", "photo_7", "photo_8", "photo_9", "photo_10"];
+    for (i, slot) in SLOTS.iter().enumerate() {
+        m.insert(slot, t(photos.get(i).map(String::as_str).unwrap_or("")));
+    }
+    m.insert("gallery", t(&photos.join("\n")));
+    m.insert("image_preview", photos.first().map(|u| Cell::Formula(format!("=IMAGE(\"{}\")", u.replace('"', "")))).unwrap_or(t("")));
+    m.insert("status", t(available_status));
+    m.insert("page_url", t(page_url));
+    m.insert("date_added", t(v.in_stock_since.get(..10).unwrap_or("")));
+    m.insert("last_updated", t(v.updated_at.get(..10).unwrap_or("")));
+    m
+}
+
+/// Columns (by header position) for each mapped field. Missing headers are reported.
+pub fn resolve(headers: &[String], mapping: &[(String, String)]) -> (Vec<(String, usize)>, Vec<String>) {
+    let mut cols = vec![];
+    let mut missing = vec![];
+    for (field, col) in mapping {
+        let exact = headers.iter().position(|h| h.trim() == col.trim());
+        match exact.or_else(|| headers.iter().position(|h| norm(h) == norm(col))) {
+            Some(i) => cols.push((field.clone(), i)),
+            None => missing.push(col.clone()),
+        }
+    }
+    (cols, missing)
+}
+
+/// Group (col, cell) into runs of adjacent columns, so unmapped columns are never touched.
+fn runs(mut cells: Vec<(usize, Cell)>) -> Vec<(usize, Vec<Cell>)> {
+    cells.sort_by_key(|(c, _)| *c);
+    let mut out: Vec<(usize, Vec<Cell>)> = vec![];
+    for (c, v) in cells {
+        match out.last_mut() {
+            Some((start, vals)) if *start + vals.len() == c => vals.push(v),
+            _ => out.push((c, vec![v])),
+        }
+    }
+    out
+}
+
+struct Plan {
+    /// Vehicles to write: (vehicle, slug, cells by column)
+    list: Vec<(String, String, String, Vec<(usize, Cell)>)>,
+    remove: Vec<String>,
+}
+
+fn photo_urls(conn: &Connection, vehicle_id: &str) -> AppResult<(Vec<String>, i64, i64)> {
+    let mut st =
+        conn.prepare("SELECT public_url, url_verified_at FROM vehicle_photos WHERE vehicle_id = ?1 ORDER BY position, created_at")?;
+    let rows: Vec<(Option<String>, Option<String>)> =
+        st.query_map([vehicle_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let total = rows.len() as i64;
+    let urls: Vec<String> = rows.iter().filter(|(u, at)| u.is_some() && at.is_some()).filter_map(|(u, _)| u.clone()).collect();
+    let pending = total - urls.len() as i64;
+    Ok((urls, total, pending))
+}
+
+fn features(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
+    let mut st = conn.prepare("SELECT feature FROM vehicle_features WHERE vehicle_id = ?1 ORDER BY position")?;
+    Ok(st.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?)
+}
+
+pub fn page_url(w: &settings::Website, v: &Vehicle, slug: &str) -> String {
+    if w.detail_url_pattern.is_empty() {
+        return w.inventory_url.clone();
+    }
+    w.detail_url_pattern.replace("{slug}", slug).replace("{vin}", &v.vin).replace("{stock}", &v.stock_number)
+}
+
+/// The slug a vehicle has (frozen after it's first published) or would get.
+pub fn slug_for(v: &Vehicle) -> String {
+    v.page_slug.clone().unwrap_or_else(|| {
+        slugify(&format!("{} {} {} {} {}", v.year.map(|y| y.to_string()).unwrap_or_default(), v.make, v.model, v.trim, v.stock_number))
+    })
+}
+
+/// Exactly what would be written for a vehicle (the mapping preview uses this too).
+pub fn row_for(conn: &Connection, v: &Vehicle, cols: &[(String, usize)]) -> AppResult<Vec<(usize, Cell)>> {
+    let w = settings::website(conn)?;
+    let (urls, _, _) = photo_urls(conn, &v.id)?;
+    let slug = slug_for(v);
+    let vals = public_values(v, &features(conn, &v.id)?, &urls, &slug, &w.available_status, &page_url(&w, v, &slug));
+    Ok(cols.iter().filter_map(|(f, c)| vals.get(f.as_str()).map(|v| (*c, v.clone()))).collect())
+}
+
+/// Write the current state of these vehicles to the sheet in one batch. Returns a result per
+/// vehicle; an Err for the whole call means nothing was written.
+pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<String, Result<Outcome, String>>> {
+    let g = core.read(settings::google)?;
+    if g.spreadsheet_id.is_empty() || g.sheet_title.is_empty() {
+        return Err(google::not_set_up());
+    }
+    let values = google::read_values(core, &g.spreadsheet_id, &g.sheet_title).await?;
+    let headers = values.first().cloned().unwrap_or_default();
+    let map = core.read(mapping)?;
+    let (cols, missing) = resolve(&headers, &map);
+    let vin_col = cols.iter().find(|(f, _)| f == "vin").map(|(_, c)| *c).ok_or_else(|| {
+        AppError::provider(format!(
+            "The sheet “{}” has no VIN column. Check the column mapping in Settings → Google Integrations.",
+            g.sheet_title
+        ))
+    })?;
+    if !missing.is_empty() {
+        tracing::warn!("mapped columns missing from the sheet: {}", missing.join(", "));
+    }
+    let sheet_id = match g.sheet_id {
+        Some(id) => id,
+        None => google::sheet_info(core, &g.spreadsheet_id)
+            .await?
+            .into_iter()
+            .find(|(_, t)| *t == g.sheet_title)
+            .map(|(id, _)| id)
+            .ok_or_else(|| AppError::provider("The inventory tab was renamed or deleted. Choose it again in Settings."))?,
+    };
+    let mut out: HashMap<String, Result<Outcome, String>> = HashMap::new();
+    // Decide per vehicle from its state right now.
+    let plan = core.read(|c| {
+        let w = settings::website(c)?;
+        let mut p = Plan { list: vec![], remove: vec![] };
+        for id in ids {
+            let Ok(v) = crate::vehicles::get(c, id) else {
+                out.insert(id.clone(), Ok(Outcome::Done("Vehicle no longer exists".into())));
+                continue;
+            };
+            if v.wants_listing() {
+                let (urls, total, pending) = photo_urls(c, id)?;
+                if pending > 0 {
+                    let jobs_open = db::exists(c, "SELECT 1 FROM sync_jobs j JOIN vehicle_photos p ON p.id = j.target_id WHERE p.vehicle_id = ?1 AND j.kind = 'photo_upload' AND j.status IN ('queued', 'running')", [id])?;
+                    if jobs_open {
+                        c.execute("UPDATE vehicles SET web_state = 'uploading_photos' WHERE id = ?1", [id])?;
+                        out.insert(id.clone(), Ok(Outcome::Wait(Duration::from_secs(45), "Waiting for photos to upload".into())));
+                    } else {
+                        out.insert(id.clone(), Err(format!("{pending} photo(s) couldn't be put online. Check the failed photo uploads in Synchronization.")));
+                    }
+                    continue;
+                }
+                if (total as u32) < w.min_photos {
+                    out.insert(id.clone(), Err(format!("Add at least {} photo(s) before this vehicle can be listed.", w.min_photos)));
+                    continue;
+                }
+                let cells = row_for(c, &v, &cols)?;
+                let slug = slug_for(&v);
+                let _ = urls;
+                p.list.push((id.clone(), v.vin.clone(), slug, cells));
+            } else {
+                p.remove.push(id.clone());
+            }
+        }
+        Ok(p)
+    })?;
+    // Rows by VIN (data rows start at index 1).
+    let mut by_vin: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, row) in values.iter().enumerate().skip(1) {
+        let vin = row.get(vin_col).map(|s| s.trim().to_uppercase()).unwrap_or_default();
+        if !vin.is_empty() {
+            by_vin.entry(vin).or_default().push(i);
+        }
+    }
+    let synced: HashMap<String, Option<String>> = core.read(|c| {
+        let mut m = HashMap::new();
+        for id in ids {
+            let s: Option<String> = c.query_row("SELECT synced_vin FROM vehicles WHERE id = ?1", [id], |r| r.get(0)).unwrap_or(None);
+            m.insert(id.clone(), s);
+        }
+        Ok(m)
+    })?;
+    let mut requests: Vec<Value> = vec![];
+    let mut deletes: Vec<usize> = vec![];
+    let mut appends: Vec<Value> = vec![];
+    let width = headers.len().max(cols.iter().map(|(_, c)| c + 1).max().unwrap_or(0));
+    for (id, vin, _, cells) in &plan.list {
+        let mut rows: Vec<usize> = by_vin.get(&vin.to_uppercase()).cloned().unwrap_or_default();
+        if let Some(Some(old)) = synced.get(id)
+            && old != vin
+        {
+            rows.extend(by_vin.get(&old.to_uppercase()).cloned().unwrap_or_default());
+        }
+        rows.sort();
+        rows.dedup();
+        match rows.split_first() {
+            Some((first, extra)) => {
+                for (start, vals) in runs(cells.clone()) {
+                    requests.push(json!({"updateCells": {
+                        "start": {"sheetId": sheet_id, "rowIndex": first, "columnIndex": start},
+                        "rows": [{"values": vals.iter().map(Cell::json).collect::<Vec<_>>()}],
+                        "fields": "userEnteredValue"
+                    }}));
+                }
+                deletes.extend(extra);
+            }
+            None => {
+                let mut row: Vec<Value> = vec![json!({}); width];
+                for (c, v) in cells {
+                    row[*c] = v.json();
+                }
+                appends.push(json!({"values": row}));
+            }
+        }
+    }
+    // Only rows this app wrote (found by the VIN it last wrote) are removed.
+    for id in &plan.remove {
+        if let Some(Some(old)) = synced.get(id) {
+            deletes.extend(by_vin.get(&old.to_uppercase()).cloned().unwrap_or_default());
+        }
+    }
+    if !appends.is_empty() {
+        requests.push(json!({"appendCells": {"sheetId": sheet_id, "rows": appends, "fields": "userEnteredValue"}}));
+    }
+    deletes.sort();
+    deletes.dedup();
+    for r in deletes.iter().rev() {
+        requests
+            .push(json!({"deleteDimension": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": r, "endIndex": r + 1}}}));
+    }
+    if !requests.is_empty() {
+        google::batch_update(core, &g.spreadsheet_id, &json!({"requests": requests})).await?;
+    }
+    let now = db::now();
+    let verify = core.read(|c| Ok(!settings::website(c)?.detail_url_pattern.is_empty()))?;
+    core.tx(|c| {
+        for (id, vin, slug, _) in &plan.list {
+            c.execute(
+                "UPDATE vehicles SET synced_vin = ?1, synced_at = ?2, page_slug = COALESCE(page_slug, ?3), web_state = 'awaiting_refresh', web_error = NULL, verified_live_at = NULL WHERE id = ?4",
+                params![vin, now, slug, id],
+            )?;
+            if verify {
+                crate::sync::enqueue(c, crate::sync::VERIFY, id)?;
+            }
+            out.insert(id.clone(), Ok(Outcome::Done("Listing written to Google Sheets".into())));
+        }
+        for id in &plan.remove {
+            c.execute("UPDATE vehicles SET synced_vin = NULL, web_state = CASE WHEN synced_at IS NULL THEN 'saved_locally' ELSE 'unpublished' END, web_error = NULL, verified_live_at = NULL WHERE id = ?1", [id])?;
+            out.insert(id.clone(), Ok(Outcome::Done("Not listed on the website".into())));
+        }
+        let mut g2 = settings::google(c)?;
+        g2.last_sync_at = now.clone();
+        g2.last_error.clear();
+        g2.sheet_id = Some(sheet_id);
+        settings::save_google(c, &g2)?;
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Check the vehicle's own web page shows it (only when a page address pattern is set).
+pub async fn verify_live(core: &Arc<Core>, vehicle_id: &str) -> AppResult<Outcome> {
+    let (w, v) = core.read(|c| Ok((settings::website(c)?, crate::vehicles::get(c, vehicle_id).ok())))?;
+    let Some(v) = v else { return Ok(Outcome::Done("Vehicle no longer exists".into())) };
+    if w.detail_url_pattern.is_empty() || v.web_state != "awaiting_refresh" {
+        return Ok(Outcome::Done("Nothing to check".into()));
+    }
+    let url = page_url(&w, &v, &slug_for(&v));
+    let seen = match core.http.get_text(&url, "the dealership website").await {
+        Ok(body) => body.to_uppercase().contains(&v.vin.to_uppercase()),
+        Err(_) => false,
+    };
+    if seen {
+        core.tx(|c| {
+            c.execute(
+                "UPDATE vehicles SET web_state = 'live', verified_live_at = ?1 WHERE id = ?2 AND web_state = 'awaiting_refresh'",
+                params![db::now(), vehicle_id],
+            )?;
+            crate::audit::record(
+                c,
+                &crate::audit::Actor::system(),
+                "website.verified",
+                Some(vehicle_id),
+                &format!("{} seen on {url}", v.stock_number),
+                None,
+                None,
+            )
+        })?;
+        return Ok(Outcome::Done("Seen on the website".into()));
+    }
+    let since = v
+        .synced_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| chrono::Utc::now().signed_duration_since(t).num_hours())
+        .unwrap_or(99);
+    if since >= 24 {
+        return Ok(Outcome::Done("Not seen on the website after 24 hours; check the website connection.".into()));
+    }
+    Ok(Outcome::Wait(Duration::from_secs(600), "Waiting for the website to refresh".into()))
+}
+
+/// An employee confirms they can see the listing on the public site.
+pub fn confirm_live(conn: &Connection, who: &crate::audit::Actor, id: &str) -> AppResult<()> {
+    let n = conn.execute("UPDATE vehicles SET web_state = 'live', verified_live_at = ?1 WHERE id = ?2 AND web_state IN ('awaiting_refresh', 'synced', 'live')", params![db::now(), id])?;
+    if n == 0 {
+        return Err(AppError::Conflict("This vehicle hasn't been sent to the website yet.".into()));
+    }
+    crate::audit::record(conn, who, "website.verified", Some(id), "Confirmed the listing is visible on the website", None, None)
+}
+
+// ---------------------------------------------------------------- sheet setup
+
+pub async fn create_inventory_sheet(core: &Core, name: &str) -> AppResult<settings::Google> {
+    let g = core.read(settings::google)?;
+    if g.root_folder_id.is_empty() {
+        return Err(google::not_set_up());
+    }
+    let headers: Vec<String> = core.read(|c| {
+        let m = mapping(c)?;
+        let mut h = template_headers();
+        for (_, col) in &m {
+            if !h.iter().any(|x| norm(x) == norm(col)) {
+                h.push(col.clone());
+            }
+        }
+        Ok(h)
+    })?;
+    let id = google::create_sheet(core, name, &g.root_folder_id, "Inventory", &headers).await?;
+    select_sheet(core, &id, "Inventory").await
+}
+
+/// Use a spreadsheet tab the app can open (it must have been created by the app).
+pub async fn select_sheet(core: &Core, spreadsheet: &str, tab: &str) -> AppResult<settings::Google> {
+    let meta = google::file_meta(core, spreadsheet).await?;
+    if meta["mimeType"] != google::SHEET_MIME {
+        return Err(AppError::msg("That file isn't a Google Sheets spreadsheet."));
+    }
+    let tabs = google::sheet_info(core, spreadsheet).await?;
+    let (sheet_id, title) =
+        tabs.into_iter().find(|(_, t)| t == tab).ok_or_else(|| AppError::msg(format!("The spreadsheet has no tab named “{tab}”.")))?;
+    core.tx(|c| {
+        let mut g = settings::google(c)?;
+        let changed = g.spreadsheet_id != spreadsheet || g.sheet_title != title;
+        g.spreadsheet_id = spreadsheet.into();
+        g.spreadsheet_name = meta["name"].as_str().unwrap_or_default().into();
+        g.sheet_title = title.clone();
+        g.sheet_id = Some(sheet_id);
+        settings::save_google(c, &g)?;
+        if changed {
+            // A different sheet: nothing the app wrote is in it yet.
+            c.execute("UPDATE vehicles SET synced_vin = NULL", [])?;
+            crate::sync::resync_all(c)?;
+        }
+        crate::audit::record(
+            c,
+            &crate::audit::Actor::system(),
+            "google.sheet",
+            None,
+            &format!("Inventory sheet set to “{}” / {title}", g.spreadsheet_name),
+            None,
+            None,
+        )?;
+        Ok(g)
+    })
+}
+
+#[derive(Serialize, Debug)]
+pub struct Preview {
+    pub headers: Vec<String>,
+    pub mapping: Vec<(String, String)>,
+    pub missing_columns: Vec<String>,
+    pub unmapped_columns: Vec<String>,
+    pub sample_rows: Vec<Vec<String>>,
+    pub row_count: usize,
+    /// For each listed vehicle: (stock, column, current value, value the app would write).
+    pub changes: Vec<(String, String, String, String)>,
+}
+
+/// A non-destructive look at the sheet and what the next sync would change.
+pub async fn preview(core: &Core) -> AppResult<Preview> {
+    let g = core.read(settings::google)?;
+    if g.spreadsheet_id.is_empty() {
+        return Err(google::not_set_up());
+    }
+    let values = google::read_values(core, &g.spreadsheet_id, &g.sheet_title).await?;
+    let headers = values.first().cloned().unwrap_or_default();
+    core.read(|c| {
+        let map = mapping(c)?;
+        let (cols, missing) = resolve(&headers, &map);
+        let unmapped = headers
+            .iter()
+            .enumerate()
+            .filter(|(i, h)| !h.is_empty() && !cols.iter().any(|(_, c)| c == i))
+            .map(|(_, h)| h.clone())
+            .collect();
+        let vin_col = cols.iter().find(|(f, _)| f == "vin").map(|(_, c)| *c);
+        let mut changes = vec![];
+        let ids: Vec<String> = c
+            .prepare("SELECT id FROM vehicles WHERE published = 1 AND status = 'available' AND archived_at IS NULL AND deleted_at IS NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in ids {
+            let v = crate::vehicles::get(c, &id)?;
+            let existing = vin_col.and_then(|vc| values.iter().skip(1).find(|r| r.get(vc).is_some_and(|x| x.eq_ignore_ascii_case(&v.vin))));
+            for (col, cell) in row_for(c, &v, &cols)? {
+                let now = existing.and_then(|r| r.get(col)).cloned().unwrap_or_default();
+                if now != cell.display() {
+                    changes.push((v.stock_number.clone(), headers.get(col).cloned().unwrap_or_default(), now, cell.display()));
+                }
+            }
+        }
+        Ok(Preview {
+            row_count: values.len().saturating_sub(1),
+            sample_rows: values.iter().skip(1).take(5).cloned().collect(),
+            headers: headers.clone(),
+            mapping: map,
+            missing_columns: missing,
+            unmapped_columns: unmapped,
+            changes,
+        })
+    })
+}
+
+/// Read and write test that changes nothing visible (sets the spreadsheet title to itself).
+pub async fn test_sheet(core: &Core) -> AppResult<String> {
+    let g = core.read(settings::google)?;
+    if g.spreadsheet_id.is_empty() {
+        return Err(google::not_set_up());
+    }
+    let values = google::read_values(core, &g.spreadsheet_id, &g.sheet_title).await?;
+    let title = google::get_json(core, &format!("{}/spreadsheets/{}?fields=properties.title", core.endpoints.sheets, g.spreadsheet_id))
+        .await?["properties"]["title"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    google::batch_update(
+        core,
+        &g.spreadsheet_id,
+        &json!({"requests": [{"updateSpreadsheetProperties": {"properties": {"title": title}, "fields": "title"}}]}),
+    )
+    .await?;
+    Ok(format!("Read {} rows and confirmed write access to “{}”.", values.len().saturating_sub(1), title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_matches_the_dealership_sheet() {
+        let h = template_headers();
+        assert_eq!(h.len(), 26);
+        assert_eq!(h.first().map(String::as_str), Some("PageSlug"));
+        assert_eq!(h.last().map(String::as_str), Some("ImagePreview"));
+        let (cols, missing) = resolve(&h, &DEFAULT_MAPPING.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
+        assert!(missing.is_empty());
+        assert_eq!(cols.len(), 26, "every column of the template is mapped");
+        // The example row stays off the website.
+        let example = TEMPLATE_CSV.lines().nth(1).unwrap();
+        assert!(example.contains(",Draft,") && !example.to_lowercase().contains("available"));
+    }
+
+    #[test]
+    fn private_fields_can_never_be_mapped_or_written() {
+        let conn = db::open_memory().unwrap();
+        for f in crate::vehicles::PRIVATE_FIELDS {
+            assert!(!PUBLIC_FIELDS.iter().any(|(p, _)| p == f), "{f} must not be public");
+            assert!(save_mapping(&conn, &[("vin".into(), "VIN".into()), (f.to_string(), "X".into())]).is_err());
+        }
+        let v = Vehicle {
+            id: "id".into(),
+            vin: "1HGCM82633A004352".into(),
+            purchase_price: Some("1234.56".into()),
+            recon_cost: Some("777".into()),
+            notes: "SECRET-NOTE cust Jane 555-1212".into(),
+            asking_price: Some("4995".into()),
+            ..Default::default()
+        };
+        let vals = public_values(&v, &[], &[], "slug", "Available", "");
+        let all: String = vals.values().map(Cell::display).collect::<Vec<_>>().join("|");
+        assert!(!all.contains("1234.56") && !all.contains("777") && !all.contains("SECRET"), "{all}");
+    }
+
+    #[test]
+    fn header_matching_and_runs() {
+        let h: Vec<String> = ["Stock #", "VIN", "Custom", "Price"].iter().map(|s| s.to_string()).collect();
+        let m: Vec<(String, String)> = [("stock_number", "stock"), ("vin", "vin"), ("price", "Price"), ("title", "Title")]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        let (cols, missing) = resolve(&h, &m);
+        assert_eq!(
+            cols,
+            vec![("stock_number".to_string(), 0), ("vin".to_string(), 1), ("price".to_string(), 3)],
+            "“Stock #” matches “stock”"
+        );
+        assert_eq!(missing, vec!["Title".to_string()]);
+        let r = runs(vec![(3, Cell::Text("c".into())), (0, Cell::Text("a".into())), (1, Cell::Text("b".into()))]);
+        assert_eq!(r.len(), 2, "column 2 (custom) is skipped, never overwritten");
+        assert_eq!(slugify("2003 Honda Accord EX SA-1001"), "2003-honda-accord-ex-sa-1001");
+    }
+}

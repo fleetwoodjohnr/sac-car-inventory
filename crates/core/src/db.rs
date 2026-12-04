@@ -1,0 +1,182 @@
+//! SQLite: connection setup, migrations and small row helpers.
+
+use crate::error::{AppError, AppResult};
+use rusqlite::{Connection, OptionalExtension};
+use rust_decimal::Decimal;
+use std::path::Path;
+
+pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+
+pub fn schema_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+pub fn configure(conn: &Connection) -> AppResult<()> {
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
+}
+
+pub fn user_version(conn: &Connection) -> AppResult<i64> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+/// Apply pending migrations, each in its own transaction. `before_migrate` runs once (with the
+/// current version) when an existing database needs upgrading; it takes a backup first.
+pub fn migrate(conn: &mut Connection, before_migrate: impl FnOnce(&Connection, i64) -> AppResult<()>) -> AppResult<()> {
+    let current = user_version(conn)?;
+    let target = schema_version();
+    if current > target {
+        return Err(AppError::Other(format!(
+            "This inventory was saved by a newer version of the app (data version {current}; this version supports {target}). Update the app to open it."
+        )));
+    }
+    if current == target {
+        return Ok(());
+    }
+    if current > 0 {
+        before_migrate(conn, current)?;
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate() {
+        let v = i as i64 + 1;
+        if v <= current {
+            continue;
+        }
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)", rusqlite::params![v, now()])?;
+        tx.pragma_update(None, "user_version", v)?;
+        tx.commit()?;
+    }
+    let bad: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+    if bad > 0 {
+        return Err(AppError::Other("Foreign-key check failed after migration.".into()));
+    }
+    Ok(())
+}
+
+pub fn open(path: &Path, before_migrate: impl FnOnce(&Connection, i64) -> AppResult<()>) -> AppResult<Connection> {
+    let mut conn = Connection::open(path)?;
+    configure(&conn)?;
+    migrate(&mut conn, before_migrate)?;
+    Ok(conn)
+}
+
+pub fn open_memory() -> AppResult<Connection> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    migrate(&mut conn, |_, _| Ok(()))?;
+    Ok(conn)
+}
+
+/// `PRAGMA integrity_check` + foreign keys, for diagnostics and self-test.
+pub fn integrity(conn: &Connection) -> AppResult<String> {
+    let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    let fk: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+    Ok(if ok == "ok" && fk == 0 { "ok".into() } else { format!("{ok}; {fk} broken references") })
+}
+
+pub fn now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+pub fn exists(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> AppResult<bool> {
+    Ok(conn.query_row(sql, params, |_| Ok(())).optional()?.is_some())
+}
+
+/// Trim and collapse inner whitespace.
+pub fn clean(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn parse_money(s: Option<&str>) -> Option<Decimal> {
+    s.filter(|s| !s.is_empty()).and_then(|s| s.parse().ok())
+}
+
+// ------------------------------------------------------------------ key/value settings tables
+
+/// One of the three settings tables (kept apart so backups/exports can treat them differently).
+#[derive(Clone, Copy)]
+pub enum Store {
+    Dealership,
+    Integration,
+    Application,
+}
+
+impl Store {
+    fn table(self) -> &'static str {
+        match self {
+            Store::Dealership => "dealership_settings",
+            Store::Integration => "integration_settings",
+            Store::Application => "application_settings",
+        }
+    }
+}
+
+pub fn get_setting<T: serde::de::DeserializeOwned>(conn: &Connection, store: Store, key: &str) -> AppResult<Option<T>> {
+    let v: Option<String> =
+        conn.query_row(&format!("SELECT value FROM {} WHERE key = ?1", store.table()), [key], |r| r.get(0)).optional()?;
+    Ok(match v {
+        Some(s) => Some(serde_json::from_str(&s)?),
+        None => None,
+    })
+}
+
+pub fn set_setting<T: serde::Serialize>(conn: &Connection, store: Store, key: &str, value: &T) -> AppResult<()> {
+    conn.execute(
+        &format!("INSERT INTO {} (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", store.table()),
+        rusqlite::params![key, serde_json::to_string(value)?],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_and_is_healthy() {
+        let conn = open_memory().unwrap();
+        assert_eq!(user_version(&conn).unwrap(), schema_version());
+        assert_eq!(integrity(&conn).unwrap(), "ok");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, schema_version());
+    }
+
+    #[test]
+    fn rejects_newer_schema() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", schema_version() + 1).unwrap();
+        assert!(migrate(&mut conn, |_, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let conn = open_memory().unwrap();
+        set_setting(&conn, Store::Application, "x", &vec![1, 2]).unwrap();
+        assert_eq!(get_setting::<Vec<i32>>(&conn, Store::Application, "x").unwrap(), Some(vec![1, 2]));
+        assert_eq!(get_setting::<i32>(&conn, Store::Dealership, "x").unwrap(), None);
+    }
+
+    #[test]
+    fn duplicate_guards() {
+        let conn = open_memory().unwrap();
+        let ins = |id: &str, stock: &str, vin: &str, status: &str| {
+            conn.execute(
+                "INSERT INTO vehicles (id, stock_number, vin, status, created_at, updated_at, in_stock_since) VALUES (?1, ?2, ?3, ?4, 't', 't', 't')",
+                rusqlite::params![id, stock, vin, status],
+            )
+        };
+        ins("a", "S1", "1HGCM82633A004352", "available").unwrap();
+        assert!(ins("b", "S2", "1HGCM82633A004352", "draft").is_err(), "same VIN twice on the lot");
+        assert!(ins("c", "s1", "", "draft").is_err(), "stock numbers are case-insensitive unique");
+        conn.execute("UPDATE vehicles SET status = 'sold' WHERE id = 'a'", []).unwrap();
+        ins("d", "S3", "1HGCM82633A004352", "draft").unwrap();
+    }
+}

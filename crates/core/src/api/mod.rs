@@ -1,0 +1,391 @@
+//! The local web server: one REST API and the web app, used by the desktop window (over
+//! 127.0.0.1) and by phones and other computers on the dealership network.
+//!
+//! Every request passes [`guard`]:
+//! * only loopback and private-network clients (or the configured networks);
+//! * the Host header must be this computer (blocks DNS rebinding);
+//! * state-changing requests must be same-origin and carry the session's CSRF token;
+//! * security headers on every answer.
+//!
+//! Google tokens and other credentials never leave this process.
+
+mod admin;
+mod inventory;
+
+use crate::audit::Actor;
+use crate::auth::{self, User};
+use crate::error::{AppError, AppResult};
+use crate::state::Core;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+pub type S = State<Arc<Core>>;
+pub const COOKIE: &str = "sac_session";
+
+#[derive(rust_embed::Embed)]
+#[folder = "$CARGO_MANIFEST_DIR/../../dist"]
+struct Assets;
+
+/// The signed-in person making a request.
+pub struct Me {
+    pub user: User,
+    pub token: String,
+    pub ip: String,
+}
+
+impl Me {
+    pub fn actor(&self) -> Actor {
+        Actor { user_id: Some(self.user.id.clone()), username: self.user.username.clone(), ip: self.ip.clone() }
+    }
+    pub fn require(&self, perm: &str) -> AppResult<()> {
+        self.user.require(perm)
+    }
+}
+
+pub fn cookie_token(h: &HeaderMap) -> Option<String> {
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == COOKIE)
+        .map(|(_, v)| v.to_string())
+}
+
+fn peer(parts: &Parts) -> IpAddr {
+    parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_canonical()).unwrap_or(IpAddr::from([127, 0, 0, 1]))
+}
+
+impl FromRequestParts<Arc<Core>> for Me {
+    type Rejection = AppError;
+    async fn from_request_parts(parts: &mut Parts, core: &Arc<Core>) -> Result<Self, AppError> {
+        let token = cookie_token(&parts.headers).ok_or(AppError::Unauthorized)?;
+        let (user, _) = core.read(|c| auth::session_user(c, &token))?.ok_or(AppError::Unauthorized)?;
+        // CSRF: changes need the token only this session's pages were given.
+        if !matches!(parts.method, Method::GET | Method::HEAD) {
+            let sent = parts.headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+            if sent != auth::csrf_for(&token) {
+                return Err(AppError::Forbidden("This page is out of date. Reload it and try again.".into()));
+            }
+        }
+        Ok(Me { user, token, ip: peer(parts).to_string() })
+    }
+}
+
+/// Only requests from this computer itself (Google sign-in, first-run setup).
+pub struct Local(pub IpAddr);
+
+impl FromRequestParts<Arc<Core>> for Local {
+    type Rejection = AppError;
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<Core>) -> Result<Self, AppError> {
+        let ip = peer(parts);
+        if ip.is_loopback() {
+            Ok(Local(ip))
+        } else {
+            Err(AppError::Forbidden("Do this on the computer running the Inventory Manager.".into()))
+        }
+    }
+}
+
+pub struct ClientIp(pub String);
+impl FromRequestParts<Arc<Core>> for ClientIp {
+    type Rejection = AppError;
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<Core>) -> Result<Self, AppError> {
+        Ok(ClientIp(peer(parts).to_string()))
+    }
+}
+
+fn host_allowed(host: &str, core: &Core) -> bool {
+    let name = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);
+    let name = name.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if name.parse::<IpAddr>().is_ok() || name == "localhost" {
+        return true;
+    }
+    let app = core.read(crate::settings::app).unwrap_or_default();
+    name == format!("{}.local", app.server.hostname.to_ascii_lowercase())
+        || app.server.extra_hosts.iter().any(|h| h.eq_ignore_ascii_case(&name))
+}
+
+fn same_origin(h: &HeaderMap) -> bool {
+    if let Some(site) = h.get("sec-fetch-site").and_then(|v| v.to_str().ok())
+        && (site == "cross-site" || site == "same-site")
+    {
+        return false;
+    }
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    match h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        Some("null") => false,
+        Some(o) => o.split_once("://").map(|(_, rest)| rest.trim_end_matches('/') == host).unwrap_or(false),
+        None => true,
+    }
+}
+
+pub async fn guard(State(core): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    let ip = addr.ip().to_canonical();
+    let allowed = core.read(|c| Ok(crate::settings::app(c)?.server.allowed_networks)).unwrap_or_default();
+    if !crate::net::client_allowed(&ip, &allowed) {
+        return (StatusCode::FORBIDDEN, "This device's network isn't allowed to use the Inventory Manager.").into_response();
+    }
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !host_allowed(host, &core) {
+        return (StatusCode::MISDIRECTED_REQUEST, "Unknown host name.").into_response();
+    }
+    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !same_origin(req.headers()) {
+        return AppError::Forbidden("Requests from other websites aren't accepted.".into()).into_response();
+    }
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    for (k, v) in [
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        ("permissions-policy", "camera=(self), microphone=(), geolocation=()"),
+        ("cross-origin-opener-policy", "same-origin"),
+        (
+            "content-security-policy",
+            "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    ] {
+        h.entry(k).or_insert(HeaderValue::from_static(v));
+    }
+    if !h.contains_key(header::CACHE_CONTROL) {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
+}
+
+async fn static_file(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let (file, cache) = match Assets::get(path) {
+        Some(f) if !path.is_empty() => (f, path.starts_with("assets/")),
+        // Client-side routes all load the app.
+        _ if !path.starts_with("api/") => match Assets::get("index.html") {
+            Some(f) => (f, false),
+            None => return (StatusCode::NOT_FOUND, "The web app isn't built. Run npm run build.").into_response(),
+        },
+        _ => return AppError::NotFound("No such API route.".into()).into_response(),
+    };
+    let mime =
+        mime_guess::from_path(if path.is_empty() || Assets::get(path).is_none() { "index.html" } else { path }).first_or_octet_stream();
+    let mut r = Response::new(Body::from(file.data.into_owned()));
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    if cache {
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    }
+    r
+}
+
+/// A file download (or inline view).
+pub fn file_response(bytes: Vec<u8>, mime: &str, name: &str, inline: bool) -> Response {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " ._-()".contains(c) { c } else { '_' }).collect();
+    let mut r = Response::new(Body::from(bytes));
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    if let Ok(v) = HeaderValue::from_str(&format!("{}; filename=\"{safe}\"", if inline { "inline" } else { "attachment" })) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    r
+}
+
+pub fn router(core: Arc<Core>, https: bool) -> Router {
+    Router::new()
+        .merge(admin::routes())
+        .merge(inventory::routes())
+        .fallback(static_file)
+        .layer(axum::middleware::from_fn_with_state(core.clone(), guard))
+        .layer(axum::Extension(admin::Https(https)))
+        .with_state(core)
+}
+
+// ---------------------------------------------------------------- listeners
+
+/// Serve the desktop window on 127.0.0.1 (port 0 = any free port). Returns the port.
+pub async fn serve_loopback(core: Arc<Core>, port: u16) -> AppResult<u16> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let port = listener.local_addr()?.port();
+    let app = router(core, false).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            tracing::error!("local server stopped: {e}");
+        }
+    });
+    Ok(port)
+}
+
+pub struct Lan {
+    handles: Vec<axum_server::Handle<SocketAddr>>,
+    _mdns: Option<mdns_sd::ServiceDaemon>,
+}
+
+impl Lan {
+    pub fn stop(self) {
+        for h in self.handles {
+            h.shutdown();
+        }
+        if let Some(d) = self._mdns {
+            let _ = d.shutdown();
+        }
+    }
+}
+
+fn tls_config(t: &crate::net::Tls) -> AppResult<axum_server::tls_rustls::RustlsConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(t.cert_pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| AppError::Other(format!("TLS: {e}")))?;
+    let key = PrivateKeyDer::from_pem_slice(t.key_pem.as_bytes()).map_err(|e| AppError::Other(format!("TLS: {e}")))?;
+    // ring rather than aws-lc-rs: no C toolchain needed for the Windows build. Phones on the
+    // local network don't need post-quantum key exchange.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| AppError::Other(format!("TLS: {e}")))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| AppError::Other(format!("TLS: {e}")))?;
+    Ok(axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg)))
+}
+
+/// Start (or restart) serving the network, per settings. Errors are also kept in
+/// `core.lan` for the Local Network page.
+pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
+    let app = core.read(crate::settings::app).unwrap_or_default();
+    let s = app.server.clone();
+    let mut status = crate::net::LanStatus { enabled: s.lan_enabled, ..Default::default() };
+    if !s.lan_enabled {
+        *core.lan.lock().unwrap_or_else(|e| e.into_inner()) = status;
+        return None;
+    }
+    let ips: Vec<String> =
+        if s.bind_address.is_empty() { crate::net::interfaces().into_iter().map(|i| i.ip).collect() } else { vec![s.bind_address.clone()] };
+    status.addresses = ips.clone();
+    let bind: IpAddr =
+        if s.bind_address.is_empty() { IpAddr::from([0, 0, 0, 0]) } else { s.bind_address.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])) };
+    let mut handles = vec![];
+    let mut errors = vec![];
+    let first = ips.first().cloned().unwrap_or_else(|| "127.0.0.1".into());
+    // Plain HTTP.
+    match std::net::TcpListener::bind((bind, s.port)) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(true);
+            let h = axum_server::Handle::new();
+            let svc = router(core.clone(), false).into_make_service_with_connect_info::<SocketAddr>();
+            match axum_server::from_tcp(l) {
+                Ok(server) => {
+                    let server = server.handle(h.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = server.serve(svc).await {
+                            tracing::error!("network server stopped: {e}");
+                        }
+                    });
+                    handles.push(h);
+                    status.http_url = Some(format!("http://{first}:{}/", s.port));
+                }
+                Err(e) => errors.push(format!("Port {}: {e}", s.port)),
+            }
+        }
+        Err(e) => errors.push(format!("Port {} is in use or not allowed ({e}). Choose another port in Settings → Local Network.", s.port)),
+    }
+    // HTTPS (needed by phones for live camera scanning and installing the app).
+    if s.https {
+        match crate::net::certificates(&core.paths.tls(), &s.hostname, &ips).and_then(|t| Ok((tls_config(&t)?, t.ca_fingerprint))) {
+            Ok((cfg, fp)) => match std::net::TcpListener::bind((bind, s.https_port)) {
+                Ok(l) => {
+                    let _ = l.set_nonblocking(true);
+                    let h = axum_server::Handle::new();
+                    let svc = router(core.clone(), true).into_make_service_with_connect_info::<SocketAddr>();
+                    match axum_server::from_tcp_rustls(l, cfg) {
+                        Ok(server) => {
+                            let server = server.handle(h.clone());
+                            tokio::spawn(async move {
+                                if let Err(e) = server.serve(svc).await {
+                                    tracing::error!("HTTPS server stopped: {e}");
+                                }
+                            });
+                            handles.push(h);
+                            status.https_url = Some(format!("https://{first}:{}/", s.https_port));
+                            status.ca_fingerprint = Some(fp);
+                        }
+                        Err(e) => errors.push(format!("HTTPS port {}: {e}", s.https_port)),
+                    }
+                }
+                Err(e) => errors.push(format!("HTTPS port {} is in use or not allowed ({e}).", s.https_port)),
+            },
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    let mdns = if s.mdns && !handles.is_empty() {
+        match crate::net::advertise(&s.hostname, &ips, s.port) {
+            Ok(d) => {
+                status.mdns_url = Some(format!("http://{}.local:{}/", s.hostname, s.port));
+                Some(d)
+            }
+            Err(e) => {
+                errors.push(format!("Network name (mDNS) unavailable: {e}. Use the address instead."));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if !errors.is_empty() {
+        status.error = Some(errors.join(" "));
+    }
+    *core.lan.lock().unwrap_or_else(|e| e.into_inner()) = status;
+    core.emit("network", None);
+    Some(Lan { handles, _mdns: mdns })
+}
+
+/// Keeps the network server matching settings: restart it when asked.
+pub struct LanControl(tokio::sync::Mutex<Option<Lan>>);
+
+impl LanControl {
+    pub fn new() -> Self {
+        LanControl(tokio::sync::Mutex::new(None))
+    }
+    pub async fn restart(&self, core: Arc<Core>) {
+        let mut g = self.0.lock().await;
+        if let Some(l) = g.take() {
+            l.stop();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        *g = start_lan(core).await;
+    }
+}
+
+impl Default for LanControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub static LAN: std::sync::OnceLock<LanControl> = std::sync::OnceLock::new();
+
+pub fn lan() -> &'static LanControl {
+    LAN.get_or_init(LanControl::new)
+}
+
+/// Start everything a running app needs: loopback server, network server, sync worker.
+pub async fn start(core: Arc<Core>, loopback_port: u16) -> AppResult<u16> {
+    let port = serve_loopback(core.clone(), loopback_port).await?;
+    core.loopback_port.store(port, std::sync::atomic::Ordering::SeqCst);
+    let auto = core.read(|c| Ok(crate::settings::app(c)?.auto_server)).unwrap_or(true);
+    if auto {
+        lan().restart(core.clone()).await;
+    }
+    tokio::spawn(crate::sync::worker(core.clone()));
+    crate::documents::ensure_templates(&core)?;
+    Ok(port)
+}
+
+#[cfg(test)]
+mod tests;

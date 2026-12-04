@@ -1,0 +1,65 @@
+[package]
+name = "sac-core"
+description = "Surratt Auto Inventory Manager: database, inventory, integrations, sync engine and the local web server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+rust_decimal = { version = "1.43", features = ["serde-with-str"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+rusqlite = { version = "0.42", features = ["bundled"] }
+uuid = { version = "1", features = ["v7"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query", "form"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+sha2 = "0.11"
+hmac = "0.13"
+base64 = "0.22"
+getrandom = "0.3"
+argon2 = { version = "0.5", features = ["std"] }
+regex = "1"
+csv = "1.4"
+calamine = "0.38"
+rust_xlsxwriter = "0.102"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rxing = { version = "=0.9.3", default-features = false, features = ["image", "decoders", "oned", "datamatrix", "qrcode", "pdf417", "multi_barcode_readers", "encoding_rs"] }
+ocrs = "=0.13.1"
+rten = "=0.26.0"
+lopdf = "0.47"
+axum = { version = "0.8", features = ["multipart", "macros"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["set-header", "limit"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+mime_guess = "2"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+mdns-sd = "0.22"
+if-addrs = "0.15"
+keyring-core = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1.1"
+
+[dev-dependencies]
+tempfile = "3"
+wiremock = "0.6"
+barcoders = { version = "2", features = ["svg"] }
+http-body-util = "0.1"
+
+[lints]
+workspace = true

@@ -1,0 +1,266 @@
+use super::*;
+use axum::http::Request;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+struct T {
+    core: Arc<Core>,
+    app: Router,
+    _dir: tempfile::TempDir,
+}
+
+struct Reply {
+    status: StatusCode,
+    body: Value,
+    headers: HeaderMap,
+}
+
+fn setup() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(Core::memory(dir.path().to_path_buf()).unwrap());
+    T { app: router(core.clone(), false), core, _dir: dir }
+}
+
+#[derive(Default)]
+struct Req<'a> {
+    ip: &'a str,
+    host: &'a str,
+    cookie: Option<&'a str>,
+    csrf: Option<&'a str>,
+    origin: Option<&'a str>,
+    fetch_site: Option<&'a str>,
+}
+
+impl T {
+    async fn call(&self, method: &str, path: &str, body: Option<Value>, r: Req<'_>) -> Reply {
+        let mut b = Request::builder().method(method).uri(path).header("host", if r.host.is_empty() { "127.0.0.1:5000" } else { r.host });
+        if let Some(c) = r.cookie {
+            b = b.header("cookie", format!("{COOKIE}={c}"));
+        }
+        if let Some(c) = r.csrf {
+            b = b.header("x-csrf-token", c);
+        }
+        if let Some(o) = r.origin {
+            b = b.header("origin", o);
+        }
+        if let Some(s) = r.fetch_site {
+            b = b.header("sec-fetch-site", s);
+        }
+        let mut req = match body {
+            Some(v) => b.header("content-type", "application/json").body(Body::from(v.to_string())).unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        };
+        let ip: IpAddr = (if r.ip.is_empty() { "127.0.0.1" } else { r.ip }).parse().unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::new(ip, 50000)));
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        Reply { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into())), headers }
+    }
+
+    /// Create the first admin; returns (session token, csrf).
+    async fn admin(&self) -> (String, String) {
+        let r = self
+            .call(
+                "POST",
+                "/api/setup/admin",
+                Some(json!({"username": "boss", "display_name": "Boss", "password": "correct horse battery", "role": "admin"})),
+                Req::default(),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let cookie = r.headers.get("set-cookie").unwrap().to_str().unwrap().to_string();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        let token = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        (token, r.body["csrf"].as_str().unwrap().to_string())
+    }
+
+    async fn login(&self, user: &str, pass: &str) -> (String, String) {
+        let r = self.call("POST", "/api/login", Some(json!({"username": user, "password": pass})), Req::default()).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let cookie = r.headers.get("set-cookie").unwrap().to_str().unwrap();
+        let token = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        (token, r.body["csrf"].as_str().unwrap().to_string())
+    }
+}
+
+#[tokio::test]
+async fn first_admin_only_from_this_computer_and_only_once() {
+    let t = setup();
+    let s = t.call("GET", "/api/setup", None, Req::default()).await;
+    assert_eq!(s.body["needs_admin"], true);
+    let body = json!({"username": "x", "display_name": "X", "password": "correct horse battery", "role": "admin"});
+    let lan = t
+        .call("POST", "/api/setup/admin", Some(body.clone()), Req { ip: "192.168.1.50", host: "192.168.1.10:8080", ..Default::default() })
+        .await;
+    assert_eq!(lan.status, StatusCode::FORBIDDEN);
+    t.admin().await;
+    let again = t.call("POST", "/api/setup/admin", Some(body), Req::default()).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn guard_blocks_foreign_hosts_networks_and_sites() {
+    let t = setup();
+    let (tok, csrf) = t.admin().await;
+    let rebind = t.call("GET", "/api/session", None, Req { host: "evil.example.com", cookie: Some(&tok), ..Default::default() }).await;
+    assert_eq!(rebind.status, StatusCode::MISDIRECTED_REQUEST, "DNS rebinding");
+    let public = t.call("GET", "/api/setup", None, Req { ip: "8.8.8.8", ..Default::default() }).await;
+    assert_eq!(public.status, StatusCode::FORBIDDEN, "public internet");
+    let mdns = t
+        .call(
+            "GET",
+            "/api/session",
+            None,
+            Req { host: "sac-car-inventory.local:8080", ip: "192.168.1.9", cookie: Some(&tok), ..Default::default() },
+        )
+        .await;
+    assert_eq!(mdns.status, StatusCode::OK, "the .local name works");
+    let body = Some(json!({"make": "Honda"}));
+    let cross = t
+        .call(
+            "POST",
+            "/api/vehicles",
+            body.clone(),
+            Req { cookie: Some(&tok), csrf: Some(&csrf), origin: Some("https://evil.example.com"), ..Default::default() },
+        )
+        .await;
+    assert_eq!(cross.status, StatusCode::FORBIDDEN);
+    let site = t
+        .call(
+            "POST",
+            "/api/vehicles",
+            body.clone(),
+            Req { cookie: Some(&tok), csrf: Some(&csrf), fetch_site: Some("cross-site"), ..Default::default() },
+        )
+        .await;
+    assert_eq!(site.status, StatusCode::FORBIDDEN);
+    let no_csrf = t.call("POST", "/api/vehicles", body.clone(), Req { cookie: Some(&tok), ..Default::default() }).await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN, "CSRF token required");
+    let ok = t
+        .call(
+            "POST",
+            "/api/vehicles",
+            body,
+            Req { cookie: Some(&tok), csrf: Some(&csrf), origin: Some("http://127.0.0.1:5000"), ..Default::default() },
+        )
+        .await;
+    assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
+    assert_eq!(ok.headers.get("x-frame-options").unwrap(), "DENY");
+    assert!(ok.headers.get("content-security-policy").is_some());
+}
+
+#[tokio::test]
+async fn sign_in_required_and_rate_limited() {
+    let t = setup();
+    assert_eq!(t.call("GET", "/api/vehicles", None, Req::default()).await.status, StatusCode::UNAUTHORIZED);
+    t.admin().await;
+    for _ in 0..5 {
+        let r = t.call("POST", "/api/login", Some(json!({"username": "boss", "password": "wrong password!"})), Req::default()).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let r = t.call("POST", "/api/login", Some(json!({"username": "boss", "password": "correct horse battery"})), Req::default()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    let audit = t
+        .core
+        .read(|c| crate::audit::search(c, &crate::audit::Query { action: Some("auth.login_failed".into()), ..Default::default() }))
+        .unwrap();
+    assert_eq!(audit.len(), 5);
+}
+
+#[tokio::test]
+async fn roles_and_private_costs() {
+    let t = setup();
+    let (tok, csrf) = t.admin().await;
+    let a = Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() };
+    for (u, role) in [("sam", "employee"), ("vic", "viewer")] {
+        let r = t
+            .call(
+                "POST",
+                "/api/users",
+                Some(json!({"username": u, "display_name": u, "password": "long enough pw 1", "role": role})),
+                Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() },
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+    let v = t
+        .call(
+            "POST",
+            "/api/vehicles",
+            Some(json!({"make": "Honda", "asking_price": "4995", "purchase_price": "2500", "notes": "bought at auction"})),
+            a,
+        )
+        .await;
+    let id = v.body["id"].as_str().unwrap().to_string();
+    assert_eq!(v.body["purchase_price"], "2500");
+
+    let (et, ec) = t.login("sam", "long enough pw 1").await;
+    let e = Req { cookie: Some(&et), csrf: Some(&ec), ..Default::default() };
+    let seen = t.call("GET", &format!("/api/vehicles/{id}"), None, Req { cookie: Some(&et), ..Default::default() }).await;
+    assert_eq!(seen.status, StatusCode::OK);
+    assert!(seen.body["vehicle"]["purchase_price"].is_null() && !seen.body.to_string().contains("auction"), "{:?}", seen.body["vehicle"]);
+    assert_eq!(seen.body["vehicle"]["asking_price"], "4995");
+    let list = t.call("GET", "/api/vehicles", None, Req { cookie: Some(&et), ..Default::default() }).await;
+    assert!(!list.body.to_string().contains("auction"));
+    let cost_edit = t.call("PUT", &format!("/api/vehicles/{id}"), Some(json!({"purchase_price": "1"})), e).await;
+    assert_eq!(cost_edit.status, StatusCode::FORBIDDEN);
+    let csv = t.call("GET", "/api/export?format=csv", None, Req { cookie: Some(&et), ..Default::default() }).await;
+    assert!(!csv.body.as_str().unwrap_or("").contains("2500"));
+
+    let (vt, vc) = t.login("vic", "long enough pw 1").await;
+    let viewer = t
+        .call("POST", "/api/vehicles", Some(json!({"make": "Ford"})), Req { cookie: Some(&vt), csrf: Some(&vc), ..Default::default() })
+        .await;
+    assert_eq!(viewer.status, StatusCode::FORBIDDEN);
+    let users = t.call("GET", "/api/users", None, Req { cookie: Some(&vt), ..Default::default() }).await;
+    assert_eq!(users.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn deactivating_a_user_signs_them_out() {
+    let t = setup();
+    let (tok, csrf) = t.admin().await;
+    let u = t
+        .call(
+            "POST",
+            "/api/users",
+            Some(json!({"username": "sam", "display_name": "Sam", "password": "long enough pw 1", "role": "employee"})),
+            Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() },
+        )
+        .await;
+    let (st, _) = t.login("sam", "long enough pw 1").await;
+    let id = u.body["id"].as_str().unwrap();
+    let r = t
+        .call(
+            "PUT",
+            &format!("/api/users/{id}"),
+            Some(json!({"active": false})),
+            Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() },
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(t.call("GET", "/api/session", None, Req { cookie: Some(&st), ..Default::default() }).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn web_app_and_unknown_api_routes() {
+    let t = setup();
+    let page = t.call("GET", "/inventory/123", None, Req::default()).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.headers.get("content-type").unwrap().to_str().unwrap().starts_with("text/html"));
+    let missing = t.call("GET", "/api/nope", None, Req::default()).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn template_csv_download_matches_the_sheet_contract() {
+    let t = setup();
+    let (tok, _) = t.admin().await;
+    let r = t.call("GET", "/api/templates/sheet.csv", None, Req { cookie: Some(&tok), ..Default::default() }).await;
+    let text = r.body.as_str().unwrap().to_string();
+    assert!(text.starts_with("PageSlug,VIN,Year,Make,Model,Trim,Title,Price,Mileage,StockNumber,"));
+    assert!(text.lines().next().unwrap().ends_with("Status,ImagePreview"));
+}
