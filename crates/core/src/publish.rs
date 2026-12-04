@@ -321,10 +321,7 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
     let map = core.read(mapping)?;
     let (cols, missing) = resolve(&headers, &map);
     let vin_col = cols.iter().find(|(f, _)| f == "vin").map(|(_, c)| *c).ok_or_else(|| {
-        AppError::provider(format!(
-            "The sheet “{}” has no VIN column. Check the column mapping in Settings → Google.",
-            g.sheet_title
-        ))
+        AppError::provider(format!("The sheet “{}” has no VIN column. Check the column mapping in Settings → Google.", g.sheet_title))
     })?;
     if !missing.is_empty() {
         tracing::warn!("mapped columns missing from the sheet: {}", missing.join(", "));

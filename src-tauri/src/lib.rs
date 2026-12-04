@@ -35,6 +35,34 @@ fn platform_data_dir() -> std::path::PathBuf {
     base.unwrap_or_else(|| std::path::PathBuf::from(".")).join(IDENTIFIER)
 }
 
+/// The bundled text-recognition models, found without a running Tauri app so the headless server
+/// and the self-test use them too. Windows installs keep resources beside the program; Linux
+/// packages (RPM, AppImage) under ../lib/<product name>/.
+fn ocr_dir(resource_dir: Option<std::path::PathBuf>) -> std::path::PathBuf {
+    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf()));
+    let candidates = [
+        resource_dir.map(|d| d.join("ocr")),
+        exe.as_ref().map(|d| d.join("ocr")),
+        exe.as_ref().map(|d| d.join("../lib/Surratt Auto Inventory Manager/ocr")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|d| d.join("text-recognition.onnx").exists())
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/ocr"))
+}
+
+/// A plain GET to the loopback server (the app's HTTP client only speaks https, on purpose).
+fn loopback_get(port: u16, path: &str) -> std::io::Result<String> {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
+    let mut out = Vec::new();
+    s.read_to_end(&mut out)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 pub fn self_test() -> i32 {
     let Some(dir) = std::env::var_os("SAC_DATA_DIR") else {
         eprintln!("self-test: set SAC_DATA_DIR to a scratch folder");
@@ -47,8 +75,9 @@ pub fn self_test() -> i32 {
             return 1;
         }
     };
+    sac_core::scan::set_models_dir(ocr_dir(None));
     let result: AppResult<String> = rt.block_on(async {
-        let core = Core::open(Paths::new(dir.into()), Arc::new(NoHost))?;
+        let core = Core::open(Paths::new(dir.clone().into()), Arc::new(NoHost))?;
         sac_core::documents::ensure_templates(&core)?;
         let (integrity, schema) = core.read(|c| Ok((sac_core::db::integrity(c)?, sac_core::db::user_version(c)?)))?;
         if integrity != "ok" {
@@ -56,21 +85,40 @@ pub fn self_test() -> i32 {
         }
         // The bundled forms can be filled.
         for (lang, _, bytes) in sac_core::documents::BUNDLED {
-            let v = sac_core::vehicles::Vehicle { id: "x".into(), vin: "1HGCM82633A004352".into(), make: "Honda".into(), ..Default::default() };
-            let t = sac_core::documents::Terms { language: lang.to_string(), version: "as_is".into(), dealer_warranty: "none".into(), confirmed: true, ..Default::default() };
+            let v =
+                sac_core::vehicles::Vehicle { id: "x".into(), vin: "1HGCM82633A004352".into(), make: "Honda".into(), ..Default::default() };
+            let t = sac_core::documents::Terms {
+                language: lang.to_string(),
+                version: "as_is".into(),
+                dealer_warranty: "none".into(),
+                confirmed: true,
+                ..Default::default()
+            };
             sac_core::documents::fill(bytes, &v, &Default::default(), &t)?;
         }
         // The server answers on loopback.
         let port = api::serve_loopback(core.clone(), 0).await?;
-        let r = core.http.send(&format!("http://127.0.0.1:{port}/api/setup"), sac_core::http::Body::None, sac_core::http::Auth::None, None, "self-test").await?;
-        if r.status != 200 {
-            return Err(AppError::Other(format!("server answered {}", r.status)));
+        let (setup, page) =
+            tokio::task::spawn_blocking(move || Ok::<_, std::io::Error>((loopback_get(port, "/api/setup")?, loopback_get(port, "/")?)))
+                .await
+                .map_err(|e| AppError::Other(e.to_string()))??;
+        if !setup.starts_with("HTTP/1.1 200") {
+            return Err(AppError::Other(format!("server answered {}", setup.lines().next().unwrap_or(""))));
         }
-        Ok(format!("{{\"version\":\"{}\",\"schema\":{schema},\"integrity\":\"ok\",\"server\":\"ok\",\"ocr\":{}}}", env!("CARGO_PKG_VERSION"), sac_core::scan::ocr_available()))
+        if !page.starts_with("HTTP/1.1 200") || page.contains("isn't built") {
+            return Err(AppError::Other("the web app isn't built into this program".into()));
+        }
+        Ok(format!(
+            "{{\"version\":\"{}\",\"schema\":{schema},\"integrity\":\"ok\",\"server\":\"ok\",\"ocr\":{}}}",
+            env!("CARGO_PKG_VERSION"),
+            sac_core::scan::ocr_available()
+        ))
     });
     match result {
         Ok(line) => {
             println!("{line}");
+            // Windows release builds have no console: leave the answer where a script can read it.
+            let _ = std::fs::write(std::path::Path::new(&dir).join("self-test.json"), &line);
             0
         }
         Err(e) => {
@@ -86,6 +134,7 @@ pub fn headless() -> i32 {
         fatal("cannot create the data folder", e);
     }
     let _guard = logging::init(&paths.logs()).ok();
+    sac_core::scan::set_models_dir(ocr_dir(None));
     let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal("cannot start", e));
     rt.block_on(async {
         let core = Core::open(paths, Arc::new(NoHost)).unwrap_or_else(|e| fatal("cannot open the database", e));
@@ -157,14 +206,18 @@ impl Host for DesktopHost {
             let update = self.pending.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(u, _)| u.clone());
             let u = update.ok_or_else(|| AppError::msg("Check for updates first."))?;
             // The signature is checked against the key built into this app; a bad file is refused.
-            let bytes = u.download(|_, _| {}, || {}).await.map_err(|e| AppError::msg(format!("The update couldn't be downloaded or its signature is wrong: {e}")))?;
+            let bytes = u
+                .download(|_, _| {}, || {})
+                .await
+                .map_err(|e| AppError::msg(format!("The update couldn't be downloaded or its signature is wrong: {e}")))?;
             *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((u, Some(bytes)));
             Ok(())
         })
     }
     fn install_update(&self) -> BoxFuture<'_, AppResult<()>> {
         Box::pin(async move {
-            let (u, bytes) = self.pending.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| AppError::msg("Download the update first."))?;
+            let (u, bytes) =
+                self.pending.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| AppError::msg("Download the update first."))?;
             let bytes = bytes.ok_or_else(|| AppError::msg("Download the update first."))?;
             u.install(bytes).map_err(|e| AppError::msg(format!("The update couldn't be installed: {e}")))
         })
@@ -196,13 +249,17 @@ fn core(app: &AppHandle) -> Arc<Core> {
 /// Quit, after asking when work would be interrupted (unsynced changes or phones connected).
 fn quit(app: &AppHandle) {
     let c = core(app);
-    let (confirm, pending) = c.read(|x| Ok((sac_core::settings::app(x)?.confirm_quit, sac_core::sync::summary(x)?))).unwrap_or((true, Default::default()));
+    let (confirm, pending) =
+        c.read(|x| Ok((sac_core::settings::app(x)?.confirm_quit, sac_core::sync::summary(x)?))).unwrap_or((true, Default::default()));
     let lan = c.lan.lock().unwrap_or_else(|e| e.into_inner()).http_url.is_some();
     let busy = pending.queued + pending.running > 0;
     if confirm && (busy || lan) {
         let mut why = vec![];
         if busy {
-            why.push(format!("{} change(s) haven't reached Google yet; they'll be sent next time the app runs.", pending.queued + pending.running));
+            why.push(format!(
+                "{} change(s) haven't reached Google yet; they'll be sent next time the app runs.",
+                pending.queued + pending.running
+            ));
         }
         if lan {
             why.push("Phones and other computers won't be able to reach the inventory until you open it again.".into());
@@ -268,12 +325,12 @@ pub fn run(background: bool) {
             }
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
             // Text-recognition models for reading VINs from photos.
-            let ocr = app.path().resource_dir().map(|d| d.join("ocr")).ok().filter(|d| d.join("text-recognition.onnx").exists());
-            sac_core::scan::set_models_dir(ocr.unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/ocr")));
+            sac_core::scan::set_models_dir(ocr_dir(app.path().resource_dir().ok()));
             let host = Arc::new(DesktopHost { pending: Mutex::new(None) });
             let core = Core::open(paths, host.clone()).unwrap_or_else(|e| fatal("cannot open the database", e));
             app.manage(core.clone());
-            let port = tauri::async_runtime::block_on(api::start(core.clone(), 0)).unwrap_or_else(|e| fatal("cannot start the local server", e));
+            let port =
+                tauri::async_runtime::block_on(api::start(core.clone(), 0)).unwrap_or_else(|e| fatal("cannot start the local server", e));
             let settings = core.read(sac_core::settings::app).unwrap_or_default();
             // Launch at login follows the setting once setup is done.
             if settings.setup_complete && host.autostart() != Some(settings.launch_at_login) {
@@ -292,7 +349,12 @@ pub fn run(background: bool) {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let to_tray = window.app_handle().try_state::<Arc<Core>>().and_then(|c| c.read(sac_core::settings::app).ok()).map(|a| a.close_to_tray).unwrap_or(true);
+                let to_tray = window
+                    .app_handle()
+                    .try_state::<Arc<Core>>()
+                    .and_then(|c| c.read(sac_core::settings::app).ok())
+                    .map(|a| a.close_to_tray)
+                    .unwrap_or(true);
                 if to_tray {
                     // Keep serving phones and syncing in the background.
                     api.prevent_close();

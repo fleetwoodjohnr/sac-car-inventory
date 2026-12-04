@@ -1,0 +1,61 @@
+# Security
+
+## What is protected
+
+- **Inventory and customer documents** live on the dealership computer (SQLite database, photo
+  and document folders). Backups are zip files with a checksum for every file.
+- **Private figures** — purchase price, reconditioning, expenses, profit, internal notes — are
+  never written to the website sheet. The sync code has a fixed allowlist of public fields, the
+  column mapping refuses anything else, and a test checks the outgoing Sheets request never
+  contains private values. The API hides them from accounts without the costs permission.
+- **Google access** is limited to files the app itself created (`drive.file`). The long-lived
+  sign-in token is kept in Windows Credential Manager / the Secret Service keyring, the short-lived
+  one only in memory. Neither is ever sent to a browser, a phone, a log or a backup. Only
+  `Photos/Website` copies are shared "anyone with the link" (the website must load them); originals,
+  documents, VIN reports and backups stay private. Website copies are re-encoded, which removes
+  all photo metadata including GPS location.
+
+## Who can connect
+
+- The desktop window talks to a server on `127.0.0.1` only.
+- The network server (for phones) is **off until an administrator turns it on**. It accepts
+  devices on private networks only (or the networks set in the configuration), and only requests
+  addressed to this computer's IP, `localhost`, or its `.local` name — other host names are
+  refused, which stops DNS-rebinding attacks from web pages.
+- Everyone signs in. Passwords are hashed with argon2id; sessions are random tokens kept only as a
+  SHA-256 hash, in an HttpOnly, SameSite=Strict cookie (Secure over https). Sessions expire after
+  12 hours idle or 30 days with "keep me signed in", and can be ended from Settings → Users.
+  Failed sign-ins are rate-limited per username and per device and recorded.
+- Every change needs a CSRF token derived from the session, and requests from other websites
+  (by `Sec-Fetch-Site` / `Origin`) are refused.
+- First-run administrator creation, Google sign-in, restore and opening files are allowed only
+  from the dealership computer itself.
+- Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`,
+  `no-referrer`, and `no-store` caching.
+
+## Phones and https
+
+The app makes its own certificate authority (kept in the data folder's `tls/`, key readable only
+by the user) and a certificate for this computer. Phones that trust it get https, which the
+camera needs. Check the fingerprint shown in Settings → Phones & network when installing it.
+Plain http on the private network is also served (photo-based VIN reading works there).
+
+## Updates and packages
+
+- Updates install only if signed with the app's update key (minisign, Ed25519). The private key
+  is a GitHub Actions secret and in `.release-keys/` on the build machine, never in the repository.
+- The Windows installers are not code-signed (no certificate), so SmartScreen warns on first
+  install. Compare the download with `SHA256SUMS` from the release.
+- The FTC Buyer's Guide forms are bundled with their SHA-256; a changed form from ftc.gov is used
+  only after an administrator approves it.
+
+## The audit trail
+
+Sign-ins, failed sign-ins, every vehicle change (with before/after values), status and price
+changes, publishing, documents, imports, exports, settings, users, Google connections, backups,
+restores and updates are recorded with the user, time and device address. It can't be edited in
+the app.
+
+## Reporting a problem
+
+Open a private security advisory on the GitHub repository.

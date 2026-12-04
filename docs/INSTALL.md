@@ -1,0 +1,73 @@
+# Installing
+
+## Which file
+
+From the [latest release](https://github.com/fleetwoodjohnr/sac-car-inventory/releases/latest):
+
+| Computer | File | Notes |
+| --- | --- | --- |
+| Windows 10/11, one user | `…_x64-setup.exe` | Installs for the signed-in user; no administrator needed |
+| Windows 10/11, all users | `…_x64_en-US.msi` | Installs for everyone; asks for an administrator |
+| Fedora | `…x86_64.rpm` | `sudo dnf install ./file.rpm` |
+| Other Linux | `…amd64.AppImage` | `chmod +x` it, then run it |
+
+Check a download with `SHA256SUMS` from the same release (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+**Windows will warn you.** The installers aren't signed with a code-signing certificate, so
+SmartScreen says "Windows protected your PC". Choose **More info → Run anyway**. Updates the app
+installs itself are signed with the app's own update key and are checked before installing.
+
+## First run
+
+The first window asks you to create the administrator account (only possible on this computer),
+then walks through dealership details, phones, Google and the website. Everything except the
+administrator can be skipped and done later in Settings.
+
+## Phones and tablets
+
+1. Settings → Phones & network → turn on **Let phones and other computers … use the app**.
+2. Scan the QR code with the phone (on the dealership Wi-Fi), or type one of the addresses shown.
+   The name `http://sac-car-inventory.local:8080` works on most phones; the IP address always does.
+3. Everyone signs in with their own username and password.
+
+**Live camera scanning needs https.** Browsers only allow the camera on secure pages. The app
+serves `https://…:8443` with its own certificate. Each phone has to trust that certificate once
+(Settings → Phones & network shows the steps for iPhone and Android, and the fingerprint to check).
+Without it, phones can still read a VIN from a photo they take.
+
+Only devices on private networks (192.168.x.x, 10.x.x.x, 172.16–31.x.x) can connect.
+
+### Firewall
+
+- **Windows:** the first time the network server starts, Windows asks whether to allow the app.
+  Choose **Private networks**. If you clicked Cancel: Windows Security → Firewall & network
+  protection → Allow an app through firewall → tick Surratt Auto Inventory Manager for Private.
+- **Fedora:** Settings → Phones & network → **Open the firewall ports** (asks for your password),
+  or `sudo firewall-cmd --add-port=8080/tcp --add-port=8443/tcp --permanent && sudo firewall-cmd --reload`.
+
+## Running in the background
+
+Settings → Application: start at sign-in, start minimized, and keep running in the tray when the
+window closes. Phones and sync only work while the app runs.
+
+## Where the data is
+
+| | Windows | Fedora |
+| --- | --- | --- |
+| Database, photos, documents, backups | `%APPDATA%\com.surrattauto.inventory` | `~/.local/share/com.surrattauto.inventory` |
+
+Google sign-in is stored in Windows Credential Manager / the GNOME keyring, not in that folder.
+
+## Moving to a new computer
+
+1. On the old computer: Backups → **Back up now**, then **Download** the newest file.
+2. Install the app on the new computer and create a temporary administrator.
+3. Backups → **Restore from a file…** and choose the backup. Everything comes back: vehicles,
+   photos, documents, users and settings. Sign in with your old account.
+4. Settings → Google → sign in again (sign-ins aren't kept in backups).
+5. Turn the old computer's app off, so only one copy updates the website.
+
+## Uninstalling
+
+Windows: Settings → Apps. Fedora: `sudo dnf remove surratt-auto-inventory-manager`. Your data
+folder is left in place; delete it yourself if you're sure.

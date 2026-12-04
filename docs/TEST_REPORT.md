@@ -1,0 +1,79 @@
+# Test report
+
+Last run: 2026-12-03, Fedora 45 (x86_64), Rust stable, Node 24.
+
+## Automated, run on every change (CI: Ubuntu and Windows)
+
+| Suite | Result | Covers |
+| --- | --- | --- |
+| `cargo test -p sac-core` | 71 passed | below |
+| `npm test` (vitest) | 6 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting |
+| `node --test scripts/release-manifest.test.mjs` | 3 passed | signature verification (tampered bytes, wrong version, bad key), all four packages required, URL/name normalization, release notes |
+| `npm run e2e` (Playwright, Linux) | passed | real server + real UI, below |
+| `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
+| `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
+
+### Backend (71 tests)
+
+- **API and security** (through the real router): setup only from this computer and only once;
+  DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
+  without CSRF refused; `.local` host accepted; sign-in rate limit after 5 failures (429) and
+  audited; employees can't see or change costs; viewers can't create; deactivating a user ends
+  their sessions; large uploads (3 MB import, restore of a backup with a 3 MB photo).
+- **Website sheet**: against a fake Sheets API, one sync writes updates before deletes, targets
+  the right row by VIN, deletes only the app's own row, appends new vehicles, holds back a
+  vehicle whose photos aren't online, never sends a private value (costs, notes), and sets
+  "Awaiting website refresh" / "Unpublished"; header matching; preview.
+- **Sync queue**: jobs coalesce to one per vehicle, retry with growing capped waits, and website
+  listing jobs can't be cancelled. (Jobs are database rows, so they outlast a restart; there is no
+  separate restart test.)
+- **Google**: PKCE sign-in and refresh against a fake Google; only "Desktop app" client files
+  accepted; account email read from the ID token.
+- **HTTP**: rate-limit give-up, no retry on 4xx, offline reported as offline, plain http refused
+  to remote hosts.
+- **VIN**: check digit; NHTSA decoding against recorded answers (only returned values proposed,
+  problem decodes flagged); every lookup logged with its raw answer, cached, and usable offline;
+  re-decoding never overwrites hand-edited values; barcode/OCR VIN extraction and single-character
+  correction.
+- **Buyer's Guide**: all four language × version combinations filled and checked page by page
+  (`pdftotext`): front page first, back page second, the chosen boxes marked; confirmation
+  required; inconsistent terms refused.
+- **Vehicles, photos, import/export, backup, database, audit, logging**: CRUD with revisions,
+  duplicate VIN/stock detection, status and price history; photo re-encode strips metadata,
+  rotate/crop from the original; CSV/XLSX import preview and commit, formula-injection-safe
+  export; backup → restore round trip with photos, damaged backups refused; migrations from
+  empty, newer databases refused; secrets redacted from logs.
+
+### End-to-end walk (`e2e/run.mjs`)
+
+Against a throwaway server, in Chromium: first-run wizard (administrator, dealership, network,
+Google, website), add a vehicle by hand, make and download a Buyer's Guide (contents checked by
+text), upload a photo, import the template CSV with "update existing", open every page, mark the
+vehicle sold, create an employee, sign in as that employee on a phone-sized screen and confirm no
+cost figures are shown. Fails on any browser console or page error.
+
+## Packages
+
+PACKAGES_RESULT
+
+## Not tested automatically — needs the real thing
+
+| What | Why | How to check |
+| --- | --- | --- |
+| Google Drive and Sheets for real | Needs the dealership's Google sign-in | After connecting: Settings → Google → Test (Drive, sheet), Preview next sync, publish one test vehicle, watch the sheet |
+| Drive image links on the live website | Google's `lh3` image host is undocumented; the app checks each link without signing in before publishing | Look at the vehicle on the website |
+| The PitStop refresh interval | Needs the live site pointed at the app's sheet | Note the time from "Awaiting website refresh" to visible; record it in BOLT_ON.md |
+| Live NHTSA decoding | Tests use recorded NHTSA answers | Decode a known VIN in VIN Lookups |
+| Phone camera scanning | Needs a phone trusting the app's certificate | Settings → Phones & network, then Add vehicle → Scan on the phone |
+| Windows installers, Windows firewall prompt | Built and smoke-tested only in the Release workflow on GitHub (no Windows here) | Run the Release workflow by hand; install on the dealership PC |
+| Updating an installed copy | Needs two published releases | Install 0.1.0, publish 0.1.1, Settings → Updates |
+| Desktop window: tray, autostart, opening PDFs in the system viewer | Needs a desktop session | Install, close the window (stays in tray), Open to print on a Buyer's Guide |
+
+## Known limits
+
+- Windows installers aren't code-signed: SmartScreen warns on first install.
+- `drive.file` means the app can't open sheets it didn't create; existing inventory comes in by import.
+- Phones need the app's certificate trusted for https and live camera scanning; without it they
+  read VINs from photos.
+- "Verified live" is a person's confirmation unless the website has per-vehicle pages.
+- Only the first 6 photos reach the website unless a `Gallery` column is added and mapped.

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 pub const PERMISSIONS: &[(&str, &str)] = &[
     ("vehicles.view", "View inventory"),
-    ("vehicles.edit", "Add and edit vehicles, upload photos"),
-    ("vehicles.publish", "Publish, unpublish, reserve and sell vehicles"),
+    ("vehicles.edit", "Add and edit vehicles, upload photos, change status (reserved, sold)"),
+    ("vehicles.publish", "Publish and unpublish vehicles on the website"),
     ("vehicles.costs", "See purchase prices, expenses and profit"),
     ("vehicles.archive", "Archive, delete and restore vehicles"),
     ("vehicles.purge", "Permanently delete archived vehicles"),

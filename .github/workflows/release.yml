@@ -1,0 +1,114 @@
+name: Release
+# Push a tag vX.Y.Z. Builds Windows (NSIS + MSI) and Linux (RPM + AppImage) on x86_64, signs the
+# updater packages with TAURI_SIGNING_PRIVATE_KEY, installs and self-tests every package
+# (scripts/package-smoke.py), verifies every signature, and publishes a GitHub Release with
+# latest.json for the in-app updater. Run by hand (workflow_dispatch) to test without publishing.
+# The Windows installers aren't code-signed (no certificate): SmartScreen asks on first install.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, platform: linux }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc, platform: windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2 rpm
+      - run: npm ci
+      - run: node scripts/check-version.mjs
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      - run: npm test
+      - run: cargo test --workspace --locked
+      - name: Build and sign
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional: a Google OAuth desktop client built into the app (see docs/GOOGLE_SETUP.md).
+          SAC_GOOGLE_CLIENT_ID: ${{ secrets.SAC_GOOGLE_CLIENT_ID }}
+          SAC_GOOGLE_CLIENT_SECRET: ${{ secrets.SAC_GOOGLE_CLIENT_SECRET }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "TAURI_SIGNING_PRIVATE_KEY secret is missing: updates can't be signed"; exit 1; }
+          v=$(node -p "require('./package.json').version")
+          extra=()
+          # WiX (MSI) only takes numeric versions: a pre-release (0.2.0-rc.1) builds as 0.2.0.
+          if [[ "$v" == *-* ]]; then extra=(--config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"${v%%-*}\"}}}}"); fi
+          npx tauri build --target ${{ matrix.target }} "${extra[@]}" -- --locked
+      - name: Install, self-test and uninstall every package
+        timeout-minutes: 30
+        run: python scripts/package-smoke.py target/${{ matrix.target }}/release/bundle
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msi-log
+          path: msi-install.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-x86_64
+          if-no-files-found: error
+          path: |
+            target/${{ matrix.target }}/release/bundle/**/*.rpm
+            target/${{ matrix.target }}/release/bundle/**/*.AppImage
+            target/${{ matrix.target }}/release/bundle/**/*-setup.exe
+            target/${{ matrix.target }}/release/bundle/**/*.msi
+            target/${{ matrix.target }}/release/bundle/**/*.sig
+  publish:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: '{linux,windows}-x86_64'
+      - run: node scripts/release-manifest.mjs release-artifacts
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: |
+            release-artifacts/latest.json
+            release-artifacts/SHA256SUMS
+      - if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          pre=""
+          latest="--latest"
+          if [[ "$RELEASE_TAG" == *-* ]]; then pre="--prerelease"; latest=""; fi
+          gh release create "$RELEASE_TAG" --verify-tag --draft $pre --title "Surratt Auto Inventory Manager $RELEASE_TAG" --notes-file release-artifacts/RELEASE_NOTES.md
+          find release-artifacts -type f ! -name RELEASE_NOTES.md -print0 | xargs -0 -n 1 gh release upload "$RELEASE_TAG"
+          gh release edit "$RELEASE_TAG" --draft=false $latest

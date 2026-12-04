@@ -26,8 +26,7 @@ pub const NOT_CONNECTED: &str = "Google isn't connected. An administrator can co
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 pub const SHEET_MIME: &str = "application/vnd.google-apps.spreadsheet";
 
-pub const NOT_SET_UP: &str =
-    "Google Drive isn't set up yet. An administrator can create the Drive folders in Settings → Google.";
+pub const NOT_SET_UP: &str = "Google Drive isn't set up yet. An administrator can create the Drive folders in Settings → Google.";
 
 /// Errors that mean "waiting for an administrator", not "this job is broken": they don't use
 /// up a job's attempts.
@@ -99,8 +98,7 @@ fn b64(b: &[u8]) -> String {
 /// Start signing in. `redirect` is this app's loopback callback, e.g.
 /// http://127.0.0.1:PORT/oauth/google/callback. Returns the address to open in the browser.
 pub fn begin(core: &Core, redirect: &str) -> AppResult<String> {
-    let (c, _) = client(core)
-        .ok_or_else(|| AppError::msg("Import your Google OAuth client file first (Settings → Google → Step 1)."))?;
+    let (c, _) = client(core).ok_or_else(|| AppError::msg("Import your Google OAuth client file first (Settings → Google → Step 1)."))?;
     let mut r = [0u8; 32];
     getrandom::fill(&mut r).map_err(|e| AppError::Other(e.to_string()))?;
     let verifier = b64(&r);
