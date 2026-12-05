@@ -1,14 +1,14 @@
 import { useCallback, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import Cropper, { type Area } from "react-easy-crop";
-import { ArrowLeft, ArrowRight, Camera, CheckCircle2, Clock, Crop, RotateCw, Star, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, CheckCircle2, Clock, Crop, RotateCcw, RotateCw, Star, Trash2, Upload } from "lucide-react";
 import { api, del, put, type Photo } from "./api";
 import { Badge, Button, Modal, Notice, errText, useToast } from "./ui";
 
 const isHeic = (f: File) => /hei[cf]$/i.test(f.type) || /\.hei[cf]$/i.test(f.name);
 
 /** iPhone HEIC pictures become JPEG in the browser (the server and website need JPEG/PNG/WebP). */
-async function toUploadable(f: File): Promise<Blob> {
+export async function toUploadable(f: File): Promise<Blob> {
   if (!isHeic(f)) return f;
   const { default: heic2any } = await import("heic2any");
   const out = await heic2any({ blob: f, toType: "image/jpeg", quality: 0.92 });
@@ -63,6 +63,15 @@ export function PhotoManager({ vehicleId, photos, canEdit }: { vehicleId: string
     const ids = photos.map((p) => p.id);
     const [p] = ids.splice(i, 1);
     void order([p, ...ids]);
+  };
+  /** A quarter turn. The crop is a 4:3 box in the old direction, so it's cleared. */
+  const turn = async (p: Photo, by: number) => {
+    try {
+      await put(`/api/photos/${p.id}`, { rotation: (p.rotation + by + 360) % 360, crop: null });
+      refresh();
+    } catch (e) {
+      toast(errText(e), "danger");
+    }
   };
   const remove = async (p: Photo) => {
     if (!confirm("Delete this photo? It's also removed from Google Drive and the website.")) return;
@@ -134,6 +143,12 @@ export function PhotoManager({ vehicleId, photos, canEdit }: { vehicleId: string
                     )}
                   </div>
                   <div className="flex gap-1">
+                    <Button size="sm" variant="ghost" aria-label="Rotate left" title={p.crop ? "Rotate left (clears the crop)" : "Rotate left"} onClick={() => turn(p, -90)}>
+                      <RotateCcw className="size-4" />
+                    </Button>
+                    <Button size="sm" variant="ghost" aria-label="Rotate right" title={p.crop ? "Rotate right (clears the crop)" : "Rotate right"} onClick={() => turn(p, 90)}>
+                      <RotateCw className="size-4" />
+                    </Button>
                     <Button size="sm" variant="ghost" aria-label="Rotate and crop" onClick={() => setEditing(p)}>
                       <Crop className="size-4" />
                     </Button>

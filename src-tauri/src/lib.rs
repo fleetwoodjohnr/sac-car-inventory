@@ -394,6 +394,8 @@ pub fn run(background: bool) {
                 .inner_size(1320.0, 860.0)
                 .min_inner_size(380.0, 560.0)
                 .visible(!(background || settings.start_minimized))
+                // Let the page take dropped files (Import); Tauri's own drop handler would swallow them.
+                .disable_drag_drop_handler()
                 .on_download(downloads)
                 .on_new_window({
                     let app = app.handle().clone();

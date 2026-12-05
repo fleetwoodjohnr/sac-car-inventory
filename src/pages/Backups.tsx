@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { DatabaseBackup, Download, RotateCcw, Upload } from "lucide-react";
-import { api, isLocal, apiBlob, get, post, saveBlob } from "../api";
+import { api, can, isLocal, apiBlob, get, post, saveBlob, type Session } from "../api";
+import { scheduleText, type Schedule } from "./Settings";
 import { Badge, Button, Card, Empty, ErrorBox, Modal, Notice, PageHeader, Spinner, errText, useToast, when } from "../ui";
 
 type Manifest = { app_version: string; schema_version: number; created_at: string; reason: string; files: unknown[] };
@@ -10,9 +12,9 @@ type Hist = { at: string; reason: string; file_name: string; size: number; desti
 
 const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
 
-export default function Backups() {
+export default function Backups({ session }: { session: Session }) {
   const toast = useToast();
-  const q = useQuery({ queryKey: ["backups"], queryFn: () => get<{ files: BackupFile[]; history: Hist[]; dir: string }>("/api/backups") });
+  const q = useQuery({ queryKey: ["backups"], queryFn: () => get<{ files: BackupFile[]; history: Hist[]; dir: string; schedule: Schedule }>("/api/backups") });
   const [busy, setBusy] = useState(false);
   const [restore, setRestore] = useState<{ name?: string; file?: File } | null>(null);
   const now = async () => {
@@ -41,7 +43,12 @@ export default function Backups() {
     <div className="mx-auto max-w-5xl">
       <PageHeader
         title="Backups"
-        subtitle={<>Each backup holds the database, photos and documents. Stored in <code className="text-[12px]">{d.dir}</code>.</>}
+        subtitle={
+          <>
+            Each backup holds the database, photos and documents. Stored in <code className="text-[12px]">{d.dir}</code>. Automatic backups: <strong>{scheduleText(d.schedule)}</strong>
+            {can(session, "settings.manage") && <> (<Link className="text-accent-ink underline" to="/settings/app">change</Link>)</>}.
+          </>
+        }
         actions={<Button variant="primary" busy={busy} onClick={now}><DatabaseBackup className="size-4" /> Back up now</Button>}
       />
       {!isLocal() && <div className="mb-3"><Notice tone="info">Restoring is only possible on the dealership computer itself.</Notice></div>}

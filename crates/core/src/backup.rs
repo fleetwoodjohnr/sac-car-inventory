@@ -233,15 +233,15 @@ pub fn list(dir: &Path) -> AppResult<Vec<BackupInfo>> {
 
 /// Automatic backup when the newest is older than `interval_hours`; keeps the newest `keep`.
 /// Returns the new backup's path when one was made.
-pub fn auto_backup_if_due(conn: &Connection, paths: &Paths, interval_hours: i64, keep: usize) -> AppResult<Option<PathBuf>> {
+pub fn auto_backup_if_due(conn: &Connection, paths: &Paths, when: &crate::settings::Schedule, keep: usize) -> AppResult<Option<PathBuf>> {
     let dir = paths.backups();
     let autos: Vec<BackupInfo> = list(&dir)?.into_iter().filter(|b| b.file_name.starts_with("auto-")).collect();
-    let due = match autos.first().and_then(|b| b.manifest.as_ref()) {
-        None => true,
-        Some(m) => chrono::DateTime::parse_from_rfc3339(&m.created_at)
-            .map(|t| chrono::Utc::now().signed_duration_since(t).num_hours() >= interval_hours)
-            .unwrap_or(true),
-    };
+    let last = autos
+        .first()
+        .and_then(|b| b.manifest.as_ref())
+        .and_then(|m| chrono::DateTime::parse_from_rfc3339(&m.created_at).ok())
+        .map(|t| t.with_timezone(&chrono::Utc));
+    let due = when.is_due(last, chrono::Local::now());
     let empty: bool =
         conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM vehicles) AND NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))?;
     if !due || empty {

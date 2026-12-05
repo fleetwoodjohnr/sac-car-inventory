@@ -1,7 +1,7 @@
 // End-to-end walk through the real UI against a real server with a throwaway data folder.
 // Usage: npm run e2e [-- path/to/sac-inventory]   (default: target/debug/sac-inventory)
 // Screenshots go to e2e/out/. Needs: npx playwright install chromium
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -80,12 +80,25 @@ try {
   await page.locator("input[type=file][multiple]").last().setInputFiles(path.join(root, "crates/core/tests/fixtures/scan/vin-plate.jpg"));
   await page.getByText(/1 photo added/).waitFor({ timeout: 30000 });
 
-  // Import the template CSV (same VIN: update it)
-  await page.goto(B + "/settings/import");
-  await page.locator("input[type=file]").setInputFiles(path.join(root, "templates/inventory-template.csv"));
+  // Import from the Inventory page: a zip holding the template CSV (same VIN: update it) and a
+  // photo named after the VIN, read in the browser.
+  const zipPath = path.join(out, "import.zip");
+  execFileSync("python3", ["-c", `import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED)
+z.write(sys.argv[2], "lot/inventory.csv")
+z.write(sys.argv[3], "lot/1HGCM82633A004352-2.png")
+z.close()`, zipPath, path.join(root, "templates/inventory-template.csv"), path.join(root, "public/icon-256.png")]);
+  await page.goto(B + "/inventory");
+  await page.getByRole("link", { name: "Import" }).click();
+  await page.getByRole("heading", { name: "Import vehicles" }).waitFor();
+  await page.locator("input[type=file][accept*='.zip']").setInputFiles(zipPath);
+  await page.getByText("1 skip").waitFor();
   await page.getByLabel("Already in inventory").selectOption("update");
-  await page.getByRole("button", { name: "Preview" }).click();
   await page.getByText("1 update").waitFor();
+  await page.getByText("1 photo to upload").waitFor();
+  // Turn the photo a quarter before importing.
+  await page.getByRole("button", { name: "Rotate 1HGCM82633A004352-2.png" }).click();
+  await shot(page, "03-import");
   // Live updates with no id ("the list changed", "Google connected") must reach the page too.
   await page.evaluate(
     () =>
@@ -97,11 +110,19 @@ try {
       }),
   );
   await page.getByRole("button", { name: "Import", exact: true }).click();
-  await page.getByText(/Imported:/).waitFor();
+  await page.getByText(/Imported: 0 new, 1 updated, 0 skipped, 1 photo\(s\) added\./).waitFor({ timeout: 30000 });
   await page.waitForFunction(() => window.__live.includes("-"), null, { timeout: 10000 });
+  const vid = await page.evaluate(async () => (await (await fetch("/api/vehicles?view=all&q=1HGCM82633A004352")).json()).items[0].id);
+  const photos = await page.evaluate(async (id) => (await (await fetch(`/api/vehicles/${id}`)).json()).photos, vid);
+  if (photos.length !== 2 || photos[1].rotation !== 90) throw new Error(`imported photo: ${JSON.stringify(photos.map((p) => [p.original_name, p.rotation]))}`);
+
+  // Quick rotate on the vehicle's photos: a quarter back.
+  await page.goto(`${B}/vehicles/${vid}`);
+  await page.getByRole("button", { name: "Rotate left" }).nth(1).click();
+  await page.waitForFunction(async (id) => (await (await fetch(`/api/vehicles/${id}`)).json()).photos[1].rotation === 0, vid, { timeout: 10000 });
 
   // Every page renders
-  for (const p of ["/inventory", "/sync", "/vin", "/documents", "/activity", "/backups", "/settings/network", "/settings/google", "/settings/users", "/settings/diagnostics"]) {
+  for (const p of ["/inventory", "/sync", "/vin", "/documents", "/activity", "/backups", "/settings/app", "/settings/network", "/settings/google", "/settings/users", "/settings/diagnostics"]) {
     await page.goto(B + p);
     await page.locator("main h1").first().waitFor();
     await shot(page, "10" + p.replaceAll("/", "_"));

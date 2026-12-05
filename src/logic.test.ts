@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { blankTerms, cleanTerms } from "./BuyersGuide";
 import { can, qs, type Session } from "./api";
 import { money } from "./ui";
+import { matchPhotos, type Dropped, type ImportRow } from "./pages/Import";
 
 describe("Buyer's Guide terms", () => {
   it("drops limited-warranty details that don't apply to the chosen warranty", () => {
@@ -39,5 +40,21 @@ describe("helpers", () => {
     expect(money("4995")).toBe("$4,995");
     expect(money("4995.5")).toBe("$4,995.50");
     expect(money(null)).toBe("—");
+  });
+});
+
+describe("import photo matching", () => {
+  const row = (line: number, vin: string, stock: string, photo_files: string[] = [], action = "create"): ImportRow => ({ line, action, message: "", stock_number: stock, vin, title: "", photos: [], photo_files });
+  const f = (path: string): Dropped => ({ file: new File([], path.split("/").pop()!), path });
+  it("matches by folder, file name prefix or listed name, never by a number buried in a camera name", () => {
+    const rows = [row(2, "1HGCM82633A004352", "SA1001"), row(3, "", "1001"), row(4, "", "", ["back.jpg", "front.jpg"]), row(5, "", "SA9", [], "skip")];
+    const photos = ["SA1001-2.jpg", "Lot/1hgcm82633a004352/x.jpg", "SA1001.jpg", "IMG_1001.jpg", "1001 (1).jpg", "pics/front.jpg", "pics/back.jpg", "SA9.jpg", "SA10011.jpg"].map(f);
+    const { byLine, unmatched } = matchPhotos(rows, photos);
+    expect(byLine.get(2)!.map((p) => p.path)).toEqual(["Lot/1hgcm82633a004352/x.jpg", "SA1001.jpg", "SA1001-2.jpg"]);
+    expect(byLine.get(3)!.map((p) => p.path)).toEqual(["1001 (1).jpg"]);
+    // Listed order: back is the main photo.
+    expect(byLine.get(4)!.map((p) => p.path)).toEqual(["pics/back.jpg", "pics/front.jpg"]);
+    expect(byLine.has(5)).toBe(false);
+    expect(unmatched.map((p) => p.path)).toEqual(["IMG_1001.jpg", "SA9.jpg", "SA10011.jpg"]);
   });
 });

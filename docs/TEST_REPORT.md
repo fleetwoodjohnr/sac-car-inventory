@@ -1,33 +1,41 @@
 # Test report
 
-Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+Last run: 2026-12-05 (0.3.0), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
 (CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
 
 | Suite | Result | Covers |
 | --- | --- | --- |
-| `cargo test -p sac-core` | 74 passed | below |
-| `npm test` (vitest) | 6 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting |
+| `cargo test -p sac-core` | 85 passed | below |
+| `npm test` (vitest) | 7 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting, matching import photos to vehicles |
 | `node --test scripts/release-manifest.test.mjs` | 3 passed | signature verification (tampered bytes, wrong version, bad key), all four packages required, URL/name normalization, release notes |
 | `npm run e2e` (Playwright, Linux) | passed | real server + real UI, below |
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (77 tests)
+### Backend (85 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
   without CSRF refused; `.local` host accepted; sign-in rate limit after 5 failures (429) and
   audited; employees can't see or change costs; viewers can't create; deactivating a user ends
   their sessions; large uploads (3 MB import, restore of a backup with a 3 MB photo); live
-  events with no id still carry data, so browsers deliver them.
+  events with no id still carry data, so browsers deliver them; an import returns the saved
+  vehicles' ids; reading a web page for import refuses this computer, the local network, plain http and
+  non-web addresses.
 - **Website sheet**: against a fake Sheets API, one sync writes updates before deletes, targets
   the right row by VIN, deletes only the app's own row, appends new vehicles, holds back a
   vehicle whose photos aren't online, never sends a private value (costs, notes), and sets
-  "Awaiting website refresh" / "Unpublished"; header matching; preview.
+  "Awaiting website refresh" / "Unpublished"; a row that already matches isn't rewritten and
+  stays "Verified live"; header matching; preview.
+- **All inventory tab**: against a fake Sheets API, the tab is added once (after the website
+  tab), lists every vehicle including drafts, never touches the website tab, and never sends a
+  cost or note.
 - **Sync queue**: jobs coalesce to one per vehicle, retry with growing capped waits, and website
-  listing jobs can't be cancelled. (Jobs are database rows, so they outlast a restart; there is no
+  listing jobs can't be cancelled; the scheduled full sync queues the tab and is remembered.
+  Schedules (every few hours, daily, weekly) come due at the right time, catch up after the
+  computer was off, and reject impossible times; checked in a fixed time zone. (Jobs are database rows, so they outlast a restart; there is no
   separate restart test.)
 - **Google**: PKCE sign-in and refresh against a fake Google; only "Desktop app" client files
   accepted; account email read from the ID token; the first sign-in makes the Drive folders and
@@ -46,7 +54,10 @@ Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
   required; inconsistent terms refused.
 - **Vehicles, photos, import/export, backup, database, audit, logging**: CRUD with revisions,
   duplicate VIN/stock detection, status and price history; photo re-encode strips metadata,
-  rotate/crop from the original; CSV/XLSX import preview and commit, formula-injection-safe
+  rotate/crop from the original; CSV/XLSX import preview and commit; vehicles from a web page's
+  JSON-LD (details, https photos) or, failing that, its VINs with a correct check digit; photo
+  cells keep addresses with commas whole and list plain file names;
+  formula-injection-safe
   export; backup → restore round trip with photos, damaged backups refused; "Erase everything"
   empties the database, photos and Google sign-in but keeps the logs; a Fedora reinstall (new
   install id) deletes the old data while updates keep it; migrations from
@@ -56,7 +67,9 @@ Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
 
 Against a throwaway server, in Chromium: first-run wizard (administrator, dealership, network,
 Google, website), add a vehicle by hand, make and download a Buyer's Guide (contents checked by
-text), upload a photo, import the template CSV with "update existing", open every page, mark the
+text), upload a photo, import from Inventory → Import a zip holding the template CSV and a
+photo named after the VIN (unzipped in the browser), turn that photo before importing and check
+it was saved turned, turn it back with Rotate left on the vehicle, open every page, mark the
 vehicle sold, create an employee, sign in as that employee on a phone-sized screen and confirm no
 cost figures are shown. Fails on any browser console or page error. Secrets are kept in memory
 (`SAC_SECRET_STORE=memory`), never in the real keyring.

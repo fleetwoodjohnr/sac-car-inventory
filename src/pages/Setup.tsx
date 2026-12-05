@@ -122,7 +122,7 @@ function Finish() {
     <Card title="All set">
       <ul className="mb-4 ml-5 list-disc space-y-1 text-text-2">
         <li>Add employees in Settings → Users.</li>
-        <li>Bring in current inventory in Settings → Import (a download of the current website sheet works).</li>
+        <li>Bring in current inventory with Inventory → Import: a spreadsheet (a download of the current website sheet works), a folder or zip with photos, or a web page.</li>
         <li>When the inventory sheet looks right, point the website's collection at it (docs/BOLT_ON.md).</li>
         <li>Backups run automatically; you can also make one in Backups.</li>
       </ul>

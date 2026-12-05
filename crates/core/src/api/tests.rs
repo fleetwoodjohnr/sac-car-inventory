@@ -304,6 +304,10 @@ async fn large_imports_and_backup_restores_are_accepted() {
     let r = t.upload("/api/import/commit", &tok, &csrf, ("big.csv", csv.as_bytes()), &[("options", opts)]).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["created"], 1);
+    // The page uploads the dropped photos to the vehicles it gets back.
+    assert_eq!(r.body["vehicles"][0]["line"], 2);
+    let id = r.body["vehicles"][0]["id"].as_str().unwrap();
+    assert_eq!(t.core.read(|c| crate::vehicles::get(c, id)).unwrap().make, "Honda");
 
     // A backup holding a 3 MB photo, restored by upload.
     let photo_dir = t.core.paths.photos().join("v1");
@@ -325,6 +329,32 @@ async fn large_imports_and_backup_restores_are_accepted() {
     let r = t.upload("/api/backups/upload-restore", &tok, &csrf, ("backup.zip", &bytes), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(std::fs::read(photo_dir.join("big.jpg")).unwrap(), big);
+}
+
+/// Reading a web page for import never reaches this computer or the dealership network (phones
+/// can ask for it too), and only web addresses are accepted.
+#[tokio::test]
+async fn page_import_refuses_local_addresses() {
+    let t = setup();
+    let (tok, csrf) = t.admin().await;
+    for url in [
+        "https://127.0.0.1:8080/",
+        "https://192.168.1.1/admin",
+        "https://localhost/",
+        "http://example.com/",
+        "file:///etc/passwd",
+        "nonsense",
+    ] {
+        let r = t
+            .call(
+                "POST",
+                "/api/import/page",
+                Some(json!({"url": url})),
+                Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() },
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{url}: {:?}", r.body);
+    }
 }
 
 /// Signing in makes the Drive folders and the website sheet; signing in again makes nothing new.

@@ -44,11 +44,12 @@ pub struct App {
     pub close_to_tray: bool,
     pub confirm_quit: bool,
     pub auto_server: bool,
+    /// Send each change to Google as soon as it's saved.
     pub auto_sync: bool,
-    pub sync_interval_minutes: u32,
+    /// Send everything again and rewrite the "All inventory" tab.
+    pub sync_schedule: Schedule,
     pub sync_max_attempts: u32,
-    pub backup_auto: bool,
-    pub backup_interval_hours: u32,
+    pub backup_schedule: Schedule,
     pub backup_keep: u32,
     pub backup_to_drive: bool,
     pub update_repo: String,
@@ -71,10 +72,9 @@ impl Default for App {
             confirm_quit: true,
             auto_server: true,
             auto_sync: true,
-            sync_interval_minutes: 5,
+            sync_schedule: Schedule { every: "daily".into(), time: "03:00".into(), ..Schedule::default() },
             sync_max_attempts: 12,
-            backup_auto: true,
-            backup_interval_hours: 24,
+            backup_schedule: Schedule::default(),
             backup_keep: 14,
             backup_to_drive: false,
             update_repo: "fleetwoodjohnr/sac-car-inventory".into(),
@@ -83,6 +83,73 @@ impl Default for App {
             setup_complete: false,
             server: Server::default(),
         }
+    }
+}
+
+/// When something runs by itself. Times are the computer's local time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Schedule {
+    /// off, hours, daily or weekly.
+    pub every: String,
+    pub hours: u32,
+    /// "HH:MM", for daily and weekly.
+    pub time: String,
+    /// 0 = Sunday … 6 = Saturday, for weekly.
+    pub day: u32,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Schedule { every: "hours".into(), hours: 24, time: "20:00".into(), day: 0 }
+    }
+}
+
+impl Schedule {
+    fn hm(&self) -> Option<chrono::NaiveTime> {
+        chrono::NaiveTime::parse_from_str(&self.time, "%H:%M").ok()
+    }
+
+    /// Whether a run is due at `now`, given the last run. A time missed while the computer was
+    /// off is caught up at the next start.
+    pub fn is_due<Tz: chrono::TimeZone>(&self, last: Option<chrono::DateTime<chrono::Utc>>, now: chrono::DateTime<Tz>) -> bool {
+        use chrono::{Datelike, Duration};
+        let slot_on = |d: chrono::NaiveDate| {
+            let t = d.and_time(self.hm().unwrap_or_default());
+            // A daylight-saving gap: an hour later is always a real time.
+            now.timezone()
+                .from_local_datetime(&t)
+                .earliest()
+                .or_else(|| now.timezone().from_local_datetime(&(t + Duration::hours(1))).earliest())
+        };
+        let slot = match self.every.as_str() {
+            "hours" => return last.is_none_or(|l| now.with_timezone(&chrono::Utc) - l >= Duration::hours(self.hours.max(1) as i64)),
+            "daily" | "weekly" => {
+                let today = now.date_naive();
+                (0..8)
+                    .map(|back| today - Duration::days(back))
+                    .filter(|d| self.every == "daily" || d.weekday().num_days_from_sunday() == self.day)
+                    .filter_map(slot_on)
+                    .find(|s| *s <= now)
+            }
+            _ => return false,
+        };
+        match (slot, last) {
+            (Some(s), Some(l)) => l < s.with_timezone(&chrono::Utc),
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
+    fn check(&self, what: &str) -> AppResult<()> {
+        let ok = match self.every.as_str() {
+            "off" => true,
+            "hours" => self.hours >= 1,
+            "daily" => self.hm().is_some(),
+            "weekly" => self.hm().is_some() && self.day <= 6,
+            _ => false,
+        };
+        if ok { Ok(()) } else { Err(AppError::msg(format!("Choose when the {what} runs: every 1 or more hours, or a day and time."))) }
     }
 }
 
@@ -218,9 +285,8 @@ pub fn save_app(conn: &Connection, a: &App) -> AppResult<()> {
     {
         return Err(AppError::invalid("update_repo", "Enter the GitHub repository as owner/name."));
     }
-    if a.sync_interval_minutes == 0 || a.backup_interval_hours == 0 {
-        return Err(AppError::msg("Intervals must be at least 1."));
-    }
+    a.sync_schedule.check("full sync")?;
+    a.backup_schedule.check("automatic backup")?;
     db::set_setting(conn, Store::Application, "app", a)
 }
 
@@ -239,4 +305,49 @@ pub fn save_website(conn: &Connection, w: &Website) -> AppResult<()> {
 
 pub fn save_google(conn: &Connection, g: &Google) -> AppResult<()> {
     db::set_setting(conn, Store::Integration, "google", g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+
+    fn at(s: &str) -> DateTime<FixedOffset> {
+        // Central time, fixed so the test doesn't depend on this computer's zone.
+        FixedOffset::west_opt(6 * 3600)
+            .unwrap()
+            .from_local_datetime(&chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap())
+            .unwrap()
+    }
+    fn utc(s: &str) -> Option<DateTime<Utc>> {
+        Some(at(s).with_timezone(&Utc))
+    }
+
+    #[test]
+    fn schedules_come_due_and_catch_up() {
+        let off = Schedule { every: "off".into(), ..Schedule::default() };
+        assert!(!off.is_due(None, at("2026-12-07 12:00")));
+
+        let hours = Schedule { every: "hours".into(), hours: 6, ..Schedule::default() };
+        assert!(hours.is_due(None, at("2026-12-07 12:00")));
+        assert!(!hours.is_due(utc("2026-12-07 07:00"), at("2026-12-07 12:00")));
+        assert!(hours.is_due(utc("2026-12-07 06:00"), at("2026-12-07 12:00")));
+
+        let daily = Schedule { every: "daily".into(), time: "20:00".into(), ..Schedule::default() };
+        assert!(!daily.is_due(utc("2026-12-06 20:01"), at("2026-12-07 19:59")), "before today's time");
+        assert!(daily.is_due(utc("2026-12-06 20:01"), at("2026-12-07 20:00")), "at today's time");
+        assert!(!daily.is_due(utc("2026-12-07 20:00"), at("2026-12-07 23:00")), "already ran");
+        assert!(daily.is_due(utc("2026-12-05 21:00"), at("2026-12-07 08:00")), "the computer was off: catch up");
+
+        // 2026-12-07 is a Monday.
+        let weekly = Schedule { every: "weekly".into(), time: "09:30".into(), day: 1, ..Schedule::default() };
+        assert!(!weekly.is_due(utc("2026-11-30 10:00"), at("2026-12-07 09:00")));
+        assert!(weekly.is_due(utc("2026-11-30 10:00"), at("2026-12-07 09:30")));
+        assert!(!weekly.is_due(utc("2026-12-07 09:31"), at("2026-12-10 09:30")), "Thursday isn't the day");
+        assert!(weekly.is_due(utc("2026-11-20 10:00"), at("2026-12-03 12:00")), "missed last Monday");
+
+        assert!(Schedule { every: "daily".into(), time: "25:00".into(), ..Schedule::default() }.check("x").is_err());
+        assert!(Schedule { every: "weekly".into(), day: 7, ..Schedule::default() }.check("x").is_err());
+        assert!(Schedule { every: "hours".into(), hours: 0, ..Schedule::default() }.check("x").is_err());
+    }
 }

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Grid3x3, ImageOff, List, Plus, Search } from "lucide-react";
+import { Download, Grid3x3, ImageOff, List, Plus, Search, Upload } from "lucide-react";
 import { apiBlob, can, get, post, qs, saveBlob, type Page, type Session, type Vehicle } from "../api";
 import { Badge, Button, Empty, ErrorBox, PageHeader, Select, Spinner, StatusBadge, WEB, WebBadge, cx, errText, miles, money, useToast } from "../ui";
 
@@ -106,6 +106,13 @@ export default function Inventory({ session, view }: { session: Session; view: "
             <Button onClick={() => exportAs("xlsx")}>
               <Download className="size-4" /> Excel
             </Button>
+            {view === "active" && can(session, "vehicles.edit") && (
+              <Link to="/import">
+                <Button>
+                  <Upload className="size-4" /> Import
+                </Button>
+              </Link>
+            )}
             {view === "active" && can(session, "vehicles.edit") && (
               <Link to="/vehicles/new">
                 <Button variant="primary">

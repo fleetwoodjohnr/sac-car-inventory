@@ -20,10 +20,9 @@ type AppS = {
   confirm_quit: boolean;
   auto_server: boolean;
   auto_sync: boolean;
-  sync_interval_minutes: number;
+  sync_schedule: Schedule;
   sync_max_attempts: number;
-  backup_auto: boolean;
-  backup_interval_hours: number;
+  backup_schedule: Schedule;
   backup_keep: number;
   backup_to_drive: boolean;
   update_repo: string;
@@ -32,6 +31,31 @@ type AppS = {
   setup_complete: boolean;
   server: Server;
 };
+export type Schedule = { every: string; hours: number; time: string; day: number };
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** "Daily at 8:00 PM", for showing a schedule elsewhere. */
+export function scheduleText(s: Schedule) {
+  const [h, m] = s.time.split(":").map(Number);
+  const t = new Date(2000, 0, 1, h || 0, m || 0).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (s.every === "hours") return s.hours === 1 ? "Every hour" : `Every ${s.hours} hours`;
+  if (s.every === "daily") return `Daily at ${t}`;
+  if (s.every === "weekly") return `${DAYS[s.day] ?? ""}s at ${t}`;
+  return "Off";
+}
+
+function ScheduleInput({ label, value, onChange, hint }: { label: string; value: Schedule; onChange: (s: Schedule) => void; hint?: string }) {
+  const set = (p: Partial<Schedule>) => onChange({ ...value, ...p });
+  return (
+    <div className="mt-2 grid gap-3 sm:grid-cols-3">
+      <Select label={label} value={value.every} onChange={(v) => set({ every: v })} options={[["off", "Off"], ["hours", "Every few hours"], ["daily", "Every day"], ["weekly", "Every week"]]} hint={hint} />
+      {value.every === "hours" && <TextInput label="Every (hours)" inputMode="numeric" value={String(value.hours)} onChange={(v) => set({ hours: num(v) })} />}
+      {value.every === "weekly" && <Select label="On" value={String(value.day)} onChange={(v) => set({ day: Number(v) })} options={DAYS.map((d, i) => [String(i), d] as [string, string])} />}
+      {(value.every === "daily" || value.every === "weekly") && <TextInput label="At" type="time" value={value.time} onChange={(v) => set({ time: v })} hint="If the computer is off then, it runs when the app next starts." />}
+    </div>
+  );
+}
+
 type Website = { site_url: string; inventory_url: string; detail_url_pattern: string; min_photos: number; require_price: boolean; available_status: string; image_provider: string };
 type All = { dealership: Dealership; app: AppS; website: Website; autostart: boolean | null; bundle: string | null; data_dir: string | null; secret_store: string };
 
@@ -150,19 +174,19 @@ function AppSection() {
       )}
       <section>
         <h3 className="mb-1 font-semibold">Sync</h3>
-        <Check label="Send changes to Google automatically" checked={a.auto_sync} onChange={(v) => set({ auto_sync: v })} />
+        <Check label="Send each change to Google as soon as it's saved" hint="Vehicle folders and photos in Drive, the website sheet, and the “All inventory” tab listing every vehicle." checked={a.auto_sync} onChange={(v) => set({ auto_sync: v })} />
+        <ScheduleInput label="Full sync with Google" value={a.sync_schedule} onChange={(v) => set({ sync_schedule: v })} hint="Sends everything again, in case something was changed in Google by hand. With the box above off, this is the only time changes are sent." />
         <div className="mt-2 grid gap-3 sm:grid-cols-3">
           <TextInput label="Give up after this many tries" inputMode="numeric" value={String(a.sync_max_attempts)} onChange={(v) => set({ sync_max_attempts: num(v) })} hint="Changes are sent right away; failures are retried with growing waits." />
         </div>
       </section>
       <section>
         <h3 className="mb-1 font-semibold">Backups</h3>
-        <Check label="Back up automatically" checked={a.backup_auto} onChange={(v) => set({ backup_auto: v })} />
-        <Check label="Also copy each backup to Google Drive" checked={a.backup_to_drive} onChange={(v) => set({ backup_to_drive: v })} />
+        <ScheduleInput label="Automatic backup" value={a.backup_schedule} onChange={(v) => set({ backup_schedule: v })} hint="A snapshot of vehicles, photos, documents and settings." />
         <div className="mt-2 grid gap-3 sm:grid-cols-3">
-          <TextInput label="Every (hours)" inputMode="numeric" value={String(a.backup_interval_hours)} onChange={(v) => set({ backup_interval_hours: num(v) })} />
-          <TextInput label="Keep this many" inputMode="numeric" value={String(a.backup_keep)} onChange={(v) => set({ backup_keep: num(v) })} />
+          <TextInput label="Keep this many" inputMode="numeric" value={String(a.backup_keep)} onChange={(v) => set({ backup_keep: num(v) })} hint="Older automatic backups are deleted." />
         </div>
+        <Check label="Also copy each backup to Google Drive" checked={a.backup_to_drive} onChange={(v) => set({ backup_to_drive: v })} />
       </section>
       <section>
         <h3 className="mb-1 font-semibold">Updates</h3>
@@ -793,104 +817,6 @@ function DiagnosticsSection() {
   );
 }
 
-// ---------------------------------------------------------------- import
-
-type ImportRow = { line: number; action: string; message: string; stock_number: string; vin: string; title: string; photos: string[] };
-
-function ImportSection({ session }: { session: Session }) {
-  const toast = useToast();
-  const qc = useQueryClient();
-  const [file, setFile] = useState<File | null>(null);
-  const [opts, setOpts] = useState({ mapping: [] as string[], duplicates: "skip", import_costs: false });
-  const [prev, setPrev] = useState<{ headers: string[]; mapping: string[]; fields: string[]; rows: ImportRow[] } | null>(null);
-  const [busy, setBusy] = useState("");
-  const send = async (path: string, o = opts) => {
-    const fd = new FormData();
-    fd.append("options", JSON.stringify(o));
-    fd.append("file", file!, file!.name);
-    return api(path, { form: fd });
-  };
-  const preview = async (o = opts) => {
-    setBusy("preview");
-    try {
-      const p = (await send("/api/import/preview", o)) as typeof prev;
-      setPrev(p);
-      setOpts({ ...o, mapping: p!.mapping });
-    } catch (e) {
-      toast(errText(e), "danger");
-    } finally {
-      setBusy("");
-    }
-  };
-  const commit = async () => {
-    setBusy("commit");
-    try {
-      const r = (await send("/api/import/commit")) as { created: number; updated: number; skipped: number };
-      toast(`Imported: ${r.created} new, ${r.updated} updated, ${r.skipped} skipped. Photos download in the background.`);
-      setPrev(null);
-      setFile(null);
-      qc.invalidateQueries({ queryKey: ["vehicles"] });
-    } catch (e) {
-      toast(errText(e), "danger");
-    } finally {
-      setBusy("");
-    }
-  };
-  const counts = prev?.rows.reduce<Record<string, number>>((a, r) => ((a[r.action] = (a[r.action] ?? 0) + 1), a), {});
-  return (
-    <div className="flex flex-col gap-3">
-      <p className="text-text-2">Bring in vehicles from a CSV or Excel file — for example, a download of the current website sheet. Nothing is saved until you press Import.</p>
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border border-border-strong px-3.5 font-medium hover:bg-hover">
-          <Upload className="size-4" /> {file ? file.name : "Choose file"}
-          <input type="file" accept=".csv,.xlsx,.xls,.ods" className="sr-only" onChange={(e) => (setFile(e.target.files?.[0] ?? null), setPrev(null), setOpts({ ...opts, mapping: [] }))} />
-        </label>
-        <Select label="Already in inventory" value={opts.duplicates} onChange={(v) => setOpts({ ...opts, duplicates: v })} options={[["skip", "Skip it"], ["update", "Update it"]]} />
-        {can(session, "vehicles.costs") && <Check label="Import cost columns" checked={opts.import_costs} onChange={(v) => setOpts({ ...opts, import_costs: v })} />}
-        <Button disabled={!file} busy={busy === "preview"} onClick={() => preview()}>Preview</Button>
-      </div>
-      {prev && (
-        <>
-          <details open>
-            <summary className="cursor-pointer font-medium">Columns</summary>
-            <div className="mt-2 grid gap-2 sm:grid-cols-3">
-              {prev.headers.map((h, i) => (
-                <label key={i} className="flex items-center gap-2 text-[13px]">
-                  <span className="w-32 shrink-0 truncate" title={h}>{h}</span>
-                  <select className="field" value={opts.mapping[i] ?? ""} onChange={(e) => setOpts({ ...opts, mapping: opts.mapping.map((m, j) => (j === i ? e.target.value : m)) })}>
-                    <option value="">(ignore)</option>
-                    {prev.fields.map((f) => <option key={f} value={f}>{f}</option>)}
-                  </select>
-                </label>
-              ))}
-            </div>
-            <Button className="mt-2" size="sm" onClick={() => preview(opts)}>Update preview</Button>
-          </details>
-          <p>
-            {counts?.create ?? 0} new · {counts?.update ?? 0} update · {counts?.skip ?? 0} skip · <span className={counts?.error ? "text-danger" : ""}>{counts?.error ?? 0} with problems</span>
-          </p>
-          <div className="max-h-80 overflow-auto rounded-lg border border-border">
-            <table className="data">
-              <thead><tr><th>Line</th><th>Action</th><th>Stock</th><th>VIN</th><th>Vehicle</th><th>Note</th></tr></thead>
-              <tbody>
-                {prev.rows.map((r) => (
-                  <tr key={r.line}>
-                    <td>{r.line}</td>
-                    <td><Badge tone={r.action === "error" ? "red" : r.action === "create" ? "green" : r.action === "update" ? "blue" : "gray"}>{r.action}</Badge></td>
-                    <td>{r.stock_number}</td><td className="font-mono text-[12px]">{r.vin}</td><td>{r.title}</td><td className="text-[13px] text-text-2">{r.message}{r.photos.length ? ` ${r.photos.length} photo(s)` : ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div><Button variant="primary" busy={busy === "commit"} disabled={!counts?.create && !counts?.update} onClick={commit}>Import</Button></div>
-          <p className="text-[12px] text-text-3">Imported vehicles start unpublished, so nothing reaches the website until someone publishes it.</p>
-        </>
-      )}
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- page
 
 export default function Settings({ session }: { session: Session }) {
@@ -902,7 +828,6 @@ export default function Settings({ session }: { session: Session }) {
     ["website", "Website", <WebsiteSection />, admin],
     ["google", "Google", <GoogleSection />, admin],
     ["users", "Users", <UsersSection session={session} />, can(session, "users.manage")],
-    ["import", "Import", <ImportSection session={session} />, can(session, "vehicles.edit")],
     ["updates", "Updates", <UpdatesSection />, can(session, "updates.manage")],
     ["diagnostics", "Diagnostics", <DiagnosticsSection />, admin],
     ["account", "My account", <Account session={session} />, true],

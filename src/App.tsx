@@ -10,6 +10,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Inventory = lazy(() => import("./pages/Inventory"));
 const VehiclePage = lazy(() => import("./pages/Vehicle"));
 const VinPage = lazy(() => import("./pages/Vin"));
+const ImportPage = lazy(() => import("./pages/Import"));
 const Documents = lazy(() => import("./pages/Documents"));
 const SyncPage = lazy(() => import("./pages/Sync"));
 const ActivityPage = lazy(() => import("./pages/Activity"));
@@ -169,10 +170,11 @@ function Shell({ session }: { session: Session }) {
               <Route path="/archived" element={<Inventory session={session} view="archived" />} />
               <Route path="/vehicles/:id" element={<VehiclePage session={session} />} />
               <Route path="/vin" element={<VinPage session={session} />} />
+              <Route path="/import" element={<ImportPage session={session} />} />
               <Route path="/documents" element={<Documents session={session} />} />
               <Route path="/sync" element={<SyncPage session={session} />} />
               <Route path="/activity" element={<ActivityPage />} />
-              <Route path="/backups" element={<Backups />} />
+              <Route path="/backups" element={<Backups session={session} />} />
               <Route path="/settings/*" element={<Settings session={session} />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

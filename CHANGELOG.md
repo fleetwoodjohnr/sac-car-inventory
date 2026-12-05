@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.0] - 2026-12-05
+
+- **Saving a vehicle syncs it.** Every change already went to Google straight away; now the
+  website spreadsheet also has an **All inventory** tab, rewritten after each change, listing
+  every vehicle (drafts, sold and archived ones too) with its status, price, mileage, photo count,
+  days in stock and Drive folder. Costs and notes are never written there. The website's own
+  "Inventory" tab is unchanged.
+- **Schedules** (Settings → Application): a **full sync** with Google (daily at 3:00 AM by
+  default) and **automatic backups** (every 24 hours by default) can each run every few hours,
+  every day at a time, or one day a week at a time, or be off. A time missed while the computer
+  was off runs at the next start. The Backups page shows the backup schedule.
+  - The backup setting changed shape: an interval other than 24 hours goes back to every 24
+    hours, and automatic backups turned off come back on. Check Settings → Application after
+    updating.
+- **Bulk import** moved to Inventory → **Import**:
+  - Drop a CSV or Excel file, or a folder or `.zip` with the spreadsheet and photos. Photos named
+    after a vehicle's VIN or stock number (`SA1001-2.jpg`), in a folder named after it, or listed
+    in the spreadsheet's photo columns are added to that vehicle.
+  - Paste a web page address (a dealer, marketplace or auction listing page) to import the
+    vehicles on it, or drop a saved `.html` page. The dealership's own website draws its cars from
+    the sheet, so import a CSV download of the sheet for that.
+  - **Fill in missing details from the VIN**: vehicles that only have a VIN get their year,
+    make, model and the rest from the VIN decoder.
+  - Each photo can be turned before importing.
+- **Rotate left / Rotate right** on every vehicle photo (Rotate and crop is still there).
+- A listing whose website row is already correct isn't rewritten, so saving a private field (cost,
+  notes) or a full sync no longer resets "Verified live".
+- The desktop window no longer takes dropped files for itself, so they reach the Import page.
+
 ## [0.2.2] - 2026-12-05
 
 - After signing in to Google the app now shows it's connected straight away. Live updates that

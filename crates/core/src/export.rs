@@ -185,6 +185,9 @@ pub const IMPORT_FIELDS: &[(&str, &[&str])] = &[
 /// Read a CSV or Excel file into a header row and data rows.
 pub fn read_table(name: &str, bytes: &[u8]) -> AppResult<(Vec<String>, Vec<Vec<String>>)> {
     let lower = name.to_lowercase();
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        return crate::webpage::table(&String::from_utf8_lossy(bytes));
+    }
     if lower.ends_with(".xlsx") || lower.ends_with(".xls") || lower.ends_with(".ods") {
         use calamine::{Reader, open_workbook_auto_from_rs};
         let mut wb = open_workbook_auto_from_rs(std::io::Cursor::new(bytes.to_vec()))
@@ -231,7 +234,10 @@ pub struct ImportRow {
     pub input: Input,
     #[serde(skip)]
     pub status: Option<String>,
+    /// Photo addresses (https) to download.
     pub photos: Vec<String>,
+    /// Photo file names (not addresses): the importer matches them to the files dropped with it.
+    pub photo_files: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -243,6 +249,9 @@ pub struct ImportOptions {
     pub duplicates: String,
     #[serde(default)]
     pub import_costs: bool,
+    /// Fill in a new vehicle's details from its VIN when the file only gives the VIN.
+    #[serde(default)]
+    pub decode: bool,
 }
 
 fn opt_num(s: &str) -> Option<i64> {
@@ -263,6 +272,7 @@ pub fn preview(conn: &Connection, headers: &[String], rows: &[Vec<String>], o: &
         }
         let mut i = Input::default();
         let mut photos = vec![];
+        let mut photo_files: Vec<String> = vec![];
         let mut status = None;
         for (col, field) in o.mapping.iter().enumerate() {
             let v = row.get(col).map(String::as_str).unwrap_or("").trim();
@@ -295,9 +305,19 @@ pub fn preview(conn: &Connection, headers: &[String], rows: &[Vec<String>], o: &
                 "status" => status = Some(v.to_lowercase()),
                 "photos" => {
                     let u = v.trim_start_matches("=IMAGE(\"").trim_end_matches("\")").trim_end_matches('"');
-                    for url in u.split(['\n', ' ']).map(str::trim).filter(|u| u.starts_with("https://")) {
-                        if !photos.contains(&url.to_string()) {
-                            photos.push(url.to_string());
+                    for line in u.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        if line.contains("://") {
+                            // Addresses may contain commas (image services put sizes in them).
+                            for url in line.split_whitespace().filter(|u| u.starts_with("https://")) {
+                                if !photos.contains(&url.to_string()) {
+                                    photos.push(url.to_string());
+                                }
+                            }
+                        } else {
+                            // File names; only the last part matters ("photos/front.jpg").
+                            for f in line.split([',', ';']).map(str::trim).filter(|f| !f.is_empty()) {
+                                photo_files.push(f.rsplit(['/', '\\']).next().unwrap_or(f).to_string());
+                            }
                         }
                     }
                 }
@@ -323,6 +343,7 @@ pub fn preview(conn: &Connection, headers: &[String], rows: &[Vec<String>], o: &
             input: i.clone(),
             status: status.clone(),
             photos,
+            photo_files,
         };
         let mut problems = vec![];
         if !vin.is_empty() {
@@ -364,37 +385,53 @@ pub fn preview(conn: &Connection, headers: &[String], rows: &[Vec<String>], o: &
                 r.action = "skip".into();
                 r.message = "Already in inventory (same VIN or stock number).".into();
             }
+        } else if o.decode && !vin.is_empty() && i.make.is_none() {
+            r.message = "The year, make and model are filled in from the VIN after importing.".into();
         }
         out.push(r);
     }
     Ok(out)
 }
 
-/// (created, updated, skipped) and the photo addresses to download per vehicle.
-pub type Imported = ((usize, usize, usize), Vec<(String, Vec<String>)>);
+#[derive(Debug, Default)]
+pub struct Imported {
+    pub created: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    /// (file line, vehicle id) for every saved row.
+    pub vehicles: Vec<(usize, String)>,
+    /// Photo addresses to download, per vehicle.
+    pub photo_urls: Vec<(String, Vec<String>)>,
+    /// New vehicles with a VIN but no make: (vehicle id, VIN), for the VIN decoder.
+    pub to_decode: Vec<(String, String)>,
+}
 
 /// Save previewed rows in one transaction.
 pub fn commit(conn: &Connection, who: &Actor, rows: &[ImportRow]) -> AppResult<Imported> {
-    let (mut c, mut u, mut s) = (0, 0, 0);
-    let mut photos = vec![];
+    let mut out = Imported::default();
     for r in rows {
         let id = match r.action.as_str() {
             "create" => {
-                c += 1;
-                vehicles::create(conn, who, &r.input).map_err(|e| AppError::msg(format!("Line {}: {e}", r.line)))?.id
+                out.created += 1;
+                let v = vehicles::create(conn, who, &r.input).map_err(|e| AppError::msg(format!("Line {}: {e}", r.line)))?;
+                if !v.vin.is_empty() && v.make.is_empty() {
+                    out.to_decode.push((v.id.clone(), v.vin.clone()));
+                }
+                v.id
             }
             "update" => {
-                u += 1;
+                out.updated += 1;
                 let id = r.existing_id.clone().unwrap_or_default();
                 vehicles::update(conn, who, &id, &Input { stock_number: None, ..r.input.clone() })
                     .map_err(|e| AppError::msg(format!("Line {}: {e}", r.line)))?;
                 id
             }
             _ => {
-                s += 1;
+                out.skipped += 1;
                 continue;
             }
         };
+        out.vehicles.push((r.line, id.clone()));
         // "Available" in the old sheet → on the lot here, but not published until reviewed.
         if let Some(st) = r.status.as_deref()
             && ["available", "reserved", "sold"].contains(&st)
@@ -402,11 +439,12 @@ pub fn commit(conn: &Connection, who: &Actor, rows: &[ImportRow]) -> AppResult<I
             vehicles::set_status(conn, who, &id, st, "Imported", None)?;
         }
         if !r.photos.is_empty() {
-            photos.push((id, r.photos.clone()));
+            out.photo_urls.push((id, r.photos.clone()));
         }
     }
+    let (c, u, s) = (out.created, out.updated, out.skipped);
     audit::record(conn, who, "import", None, &format!("Imported inventory: {c} added, {u} updated, {s} skipped"), None, None)?;
-    Ok(((c, u, s), photos))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -421,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn photo_cells_keep_addresses_whole_and_list_file_names() {
+        let conn = db::open_memory().unwrap();
+        let h = vec!["VIN".to_string(), "Photos".to_string()];
+        let cell = "https://res.cloudinary.com/x/image/upload/w_400,h_300/car.jpg http://insecure/a.jpg\nfront.jpg, pics/back.jpg";
+        let rows = vec![vec!["1HGCM82633A004352".to_string(), cell.to_string()]];
+        let p = preview(&conn, &h, &rows, &ImportOptions { mapping: auto_map(&h), ..Default::default() }).unwrap();
+        assert_eq!(p[0].photos, vec!["https://res.cloudinary.com/x/image/upload/w_400,h_300/car.jpg"]);
+        assert_eq!(p[0].photo_files, vec!["front.jpg", "back.jpg"]);
+    }
+
+    #[test]
     fn template_csv_imports() {
         let conn = db::open_memory().unwrap();
         let (h, rows) = read_table("t.csv", crate::publish::TEMPLATE_CSV.as_bytes()).unwrap();
@@ -431,7 +480,7 @@ mod tests {
         let p = preview(&conn, &h, &rows, &ImportOptions { mapping: mapping.clone(), ..Default::default() }).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].action, "create", "{:?}", p[0].message);
-        let ((c, _, _), _) = commit(&conn, &Actor::system(), &p).unwrap();
+        let c = commit(&conn, &Actor::system(), &p).unwrap().created;
         assert_eq!(c, 1);
         let again = preview(&conn, &h, &rows, &ImportOptions { mapping, ..Default::default() }).unwrap();
         assert_eq!(again[0].action, "skip", "duplicates detected");

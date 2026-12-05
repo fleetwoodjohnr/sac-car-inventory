@@ -30,6 +30,7 @@ pub fn routes() -> Router<Arc<Core>> {
     Router::new()
         .merge(uploads)
         .route("/api/events", get(events))
+        .route("/api/import/page", post(import_page))
         .route("/api/dashboard", get(dashboard))
         .route("/api/vehicles", get(list).post(create))
         .route("/api/vehicles/facets", get(facets))
@@ -701,14 +702,27 @@ async fn import_commit(State(core): S, me: Me, mp: Multipart) -> J {
     }
     let (headers, rows) = export::read_table(&name, &bytes)?;
     let who = me.actor();
-    let ((c, u, s), photo_urls) = core.tx(|conn| {
+    let done = core.tx(|conn| {
         let preview = export::preview(conn, &headers, &rows, &opts)?;
         export::commit(conn, &who, &preview)
     })?;
-    // Photos from the old sheet are downloaded in the background; failures are reported in the log.
-    if !photo_urls.is_empty() {
+    // VIN decoding and photos from addresses happen in the background; failures are in the log.
+    let to_decode = if opts.decode { done.to_decode.clone() } else { vec![] };
+    let photo_urls = done.photo_urls.clone();
+    if !photo_urls.is_empty() || !to_decode.is_empty() {
         let core2 = core.clone();
         tokio::spawn(async move {
+            for (vid, vin) in to_decode {
+                let r = async {
+                    let l = vinlog::lookup(&core2, &who, &vin, Some(&vid), false).await?;
+                    core2.tx(|c| vinlog::apply_to_vehicle(c, &who, &vid, &l.id))
+                }
+                .await;
+                if let Err(e) = r {
+                    tracing::warn!("import decode {vin}: {e}");
+                }
+                changed(&core2, &vid);
+            }
             for (vid, urls) in photo_urls {
                 for url in urls {
                     let r = async {
@@ -732,13 +746,52 @@ async fn import_commit(State(core): S, me: Me, mp: Multipart) -> J {
                         tracing::warn!("import photo {url}: {e}");
                     }
                 }
-                core2.emit("vehicles", Some(&vid));
+                changed(&core2, &vid);
             }
         });
     }
     core.emit("vehicles", None);
     core.sync_wake.notify_one();
-    Ok(Json(json!({"created": c, "updated": u, "skipped": s})))
+    Ok(Json(json!({
+        "created": done.created,
+        "updated": done.updated,
+        "skipped": done.skipped,
+        "vehicles": done.vehicles.iter().map(|(line, id)| json!({"line": line, "id": id})).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct PageImport {
+    url: String,
+}
+
+/// Read the vehicles on a web page into a CSV the importer previews like any other file. Only
+/// the vehicle rows come back, never the page itself.
+async fn import_page(State(core): S, me: Me, Json(b): Json<PageImport>) -> AppResult<Response> {
+    me.require("vehicles.edit")?;
+    let url =
+        reqwest::Url::parse(b.url.trim()).map_err(|_| AppError::invalid("url", "Enter the page's full address, starting with https://"))?;
+    if url.scheme() != "https" {
+        return Err(AppError::invalid("url", "Enter the page's full address, starting with https://"));
+    }
+    // Phones can ask for this too: never let it reach this computer or the dealership network.
+    let host = url.host_str().unwrap_or_default().to_string();
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), url.port_or_known_default().unwrap_or(443)))
+        .await
+        .map_err(|_| AppError::invalid("url", format!("“{host}” couldn't be found. Check the address and the internet connection.")))?
+        .collect();
+    if addrs.is_empty() || addrs.iter().any(|a| crate::net::is_private(&a.ip()) || a.ip().is_unspecified()) {
+        return Err(AppError::invalid("url", "Only public web pages can be read."));
+    }
+    let html = core.http.get_text(url.as_str(), "That website").await?;
+    let (headers, rows) = crate::webpage::table(&html)?;
+    let mut w = csv::Writer::from_writer(vec![]);
+    w.write_record(&headers).map_err(export::csv_err)?;
+    for r in &rows {
+        w.write_record(r).map_err(export::csv_err)?;
+    }
+    let bytes = w.into_inner().map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(file_response(bytes, "text/csv; charset=utf-8", "page.csv", true))
 }
 
 // ---------------------------------------------------------------- sync

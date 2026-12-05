@@ -162,7 +162,12 @@ pub async fn ensure_vehicle_folder(core: &Core, vehicle_id: &str) -> AppResult<S
         ids.push((kind, id));
     }
     core.tx(|c| {
-        c.execute("UPDATE vehicles SET drive_folder_id = ?1 WHERE id = ?2", params![folder, vehicle_id])?;
+        let n =
+            c.execute("UPDATE vehicles SET drive_folder_id = ?1 WHERE id = ?2 AND drive_folder_id IS NOT ?1", params![folder, vehicle_id])?;
+        if n > 0 {
+            // The tab links each vehicle's folder.
+            crate::sync::enqueue(c, crate::sync::ALL_TAB, "all")?;
+        }
         Ok(())
     })?;
     Ok(folder)

@@ -24,3 +24,4 @@ pub mod sync;
 pub mod vehicles;
 pub mod vin;
 pub mod vinlog;
+pub mod webpage;

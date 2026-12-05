@@ -40,7 +40,8 @@ Settings → Google (or the setup wizard):
      `Documents/Buyers Guide` and `VIN Information`;
    - the website sheet "Surratt Auto Inventory (website)", tab "Inventory", with the website's
      columns (the same as [templates/inventory-template.csv](../templates/inventory-template.csv);
-     see [BOLT_ON.md](BOLT_ON.md)).
+     see [BOLT_ON.md](BOLT_ON.md)). The first sync adds a second tab, "All inventory", listing every
+     vehicle for staff (no costs or notes).
    Signing in again later doesn't make second copies.
 3. **Test** (Drive folders, sheet) writes and reads without changing any vehicle row. **Create
    folders** / **Create sheet** are there in case step 2 couldn't finish (for example, an API

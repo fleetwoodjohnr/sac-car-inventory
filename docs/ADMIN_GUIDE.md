@@ -28,6 +28,19 @@ also lists every signed-in device, with a Sign out button.
   someone edits the sheet by hand).
 - Sync never republishes a sold vehicle from an old job: each job reads the vehicle's state when
   it runs.
+- Saving a vehicle sends it to Google straight away (Settings → Application → "Send each change
+  to Google as soon as it's saved"): its Drive folder and photos, its website row if it's listed,
+  and the **All inventory** tab.
+- **All inventory** is a second tab in the website spreadsheet, rewritten by the app after
+  changes: every vehicle that isn't deleted (drafts, sold and archived ones too), with stock
+  number, VIN, year, make, model, trim, status, published, price, mileage, colors, body, photo
+  count, days in stock, dates and a link to its Drive folder. Costs and notes are never written
+  there. Don't edit it by hand: the next change overwrites it. If the spreadsheet is shared
+  "anyone with the link" for the website, this tab is readable the same way.
+- **Full sync** (Settings → Application, daily at 3:00 AM by default) sends everything again,
+  in case something was changed in Google by hand. Rows that are already right aren't rewritten,
+  so "Verified live" stays. If the computer is off at that time, it runs when the app next starts.
+  With "Send each change…" turned off, the full sync is the only time changes are sent.
 
 ## Buyer's Guides
 
@@ -45,8 +58,10 @@ changed form is stored as *pending* and is used only after an administrator appr
 
 ## Backups
 
-- Automatic every 24 hours by default (Settings → Application), keeping 14; optionally copied to
-  Google Drive. A backup is also made before every restore and every update.
+- Automatic every 24 hours by default, keeping 14; optionally copied to Google Drive. Settings →
+  Application → Automatic backup sets the schedule: every few hours, every day at a time, or one
+  day a week at a time (a time missed while the computer was off runs when the app next starts),
+  or Off. A backup is also made before every restore and every update.
 - Backups → Back up now / Download. Restore only on the dealership computer: type RESTORE to
   confirm. The data from before the restore is kept beside it.
 - Each backup holds the database, photos, documents and a checksum list; a damaged backup is
@@ -63,9 +78,24 @@ starts fresh.
 
 ## Import and export
 
-- Settings → Import: CSV or Excel. Map columns, choose whether existing vehicles (same VIN or
-  stock number) are skipped or updated, preview, then Import. Photo links in the file are
-  downloaded in the background. Imported vehicles start unpublished.
+- Inventory → **Import** takes:
+  - a CSV or Excel file (the template is on the page), or a folder or `.zip` holding the
+    spreadsheet and the photos. Photos go to the vehicle whose VIN or stock number is the photo's
+    folder name or starts its file name (`SA1001.jpg`, `SA1001-2.jpg`,
+    `1HGCM82633A004352/front.jpg`), or whose photo columns list the file name. Each photo can be
+    turned a quarter at a time before importing. Photo web addresses in the file are downloaded
+    after importing;
+  - a **web page address**: dealer, marketplace and auction listing pages that describe their
+    cars for search engines (most do), or that show the VINs. Pages that load their cars as you
+    scroll need saving from the browser first (Ctrl+S); drop the saved `.html` file. The
+    dealership's own website draws its cars from the sheet, so import a CSV download of the sheet
+    instead.
+- Map columns, choose whether existing vehicles (same VIN or stock number) are skipped or
+  updated, preview, then Import. With **Fill in missing details from the VIN**, vehicles that
+  only have a VIN get their year, make, model and the rest from the VIN decoder. Imported vehicles
+  start unpublished.
+- On a vehicle, each photo has **Rotate left** / **Rotate right** (this clears a crop) besides
+  Rotate and crop.
 - Inventory → CSV / Excel exports the vehicles shown (or the ticked ones). Costs are included
   only for people allowed to see them.
 - Activity log → CSV.

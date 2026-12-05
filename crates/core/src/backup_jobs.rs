@@ -30,10 +30,7 @@ fn record(core: &Core, path: &Path, reason: &str, who: &Actor) -> AppResult<()> 
 
 pub fn maybe_auto_backup(core: &Core) -> AppResult<()> {
     let app = core.read(crate::settings::app)?;
-    if !app.backup_auto {
-        return Ok(());
-    }
-    let made = core.read(|c| backup::auto_backup_if_due(c, &core.paths, app.backup_interval_hours as i64, app.backup_keep as usize))?;
+    let made = core.read(|c| backup::auto_backup_if_due(c, &core.paths, &app.backup_schedule, app.backup_keep as usize))?;
     if let Some(p) = made {
         record(core, &p, "auto", &Actor::system())?;
     }

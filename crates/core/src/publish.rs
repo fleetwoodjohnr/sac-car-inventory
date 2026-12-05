@@ -393,6 +393,8 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
     let mut requests: Vec<Value> = vec![];
     let mut deletes: Vec<usize> = vec![];
     let mut appends: Vec<Value> = vec![];
+    // Rows already exactly as they should be: no write, and a verified listing stays verified.
+    let mut unchanged: Vec<String> = vec![];
     let width = headers.len().max(cols.iter().map(|(_, c)| c + 1).max().unwrap_or(0));
     for (id, vin, _, cells) in &plan.list {
         let mut rows: Vec<usize> = by_vin.get(&vin.to_uppercase()).cloned().unwrap_or_default();
@@ -403,6 +405,14 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
         }
         rows.sort();
         rows.dedup();
+        let same = |r: &usize| cells.iter().all(|(c, v)| values[*r].get(*c).map(String::as_str).unwrap_or("") == v.display());
+        if let ([only], Some(Some(old))) = (rows.as_slice(), synced.get(id))
+            && old == vin
+            && same(only)
+        {
+            unchanged.push(id.clone());
+            continue;
+        }
         match rows.split_first() {
             Some((first, extra)) => {
                 for (start, vals) in runs(cells.clone()) {
@@ -444,7 +454,14 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
     let now = db::now();
     let verify = core.read(|c| Ok(!settings::website(c)?.detail_url_pattern.is_empty()))?;
     core.tx(|c| {
-        for (id, vin, slug, _) in &plan.list {
+        for id in &unchanged {
+            c.execute(
+                "UPDATE vehicles SET web_state = CASE WHEN verified_live_at IS NULL THEN 'awaiting_refresh' ELSE 'live' END, web_error = NULL WHERE id = ?1",
+                [id],
+            )?;
+            out.insert(id.clone(), Ok(Outcome::Done("Listing already up to date".into())));
+        }
+        for (id, vin, slug, _) in plan.list.iter().filter(|(id, ..)| !unchanged.contains(id)) {
             c.execute(
                 "UPDATE vehicles SET synced_vin = ?1, synced_at = ?2, page_slug = COALESCE(page_slug, ?3), web_state = 'awaiting_refresh', web_error = NULL, verified_live_at = NULL WHERE id = ?4",
                 params![vin, now, slug, id],
@@ -466,6 +483,109 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
         Ok(())
     })?;
     Ok(out)
+}
+
+pub const ALL_TAB_TITLE: &str = "All inventory";
+
+/// The "All inventory" tab: every vehicle (drafts, sold, unpublished), no costs or notes.
+fn all_tab_rows(vehicles: &[Vehicle]) -> Vec<Vec<Cell>> {
+    let text = |s: &str| Cell::Text(s.to_string());
+    let num = |n: Option<f64>| n.map(Cell::Number).unwrap_or_else(|| text(""));
+    let date = |s: &str| text(s.get(..10).unwrap_or(s));
+    let header = [
+        "Stock",
+        "VIN",
+        "Year",
+        "Make",
+        "Model",
+        "Trim",
+        "Status",
+        "Published",
+        "Price",
+        "Mileage",
+        "Exterior",
+        "Interior",
+        "Body",
+        "Photos",
+        "Days in stock",
+        "Added",
+        "Updated",
+        "Drive folder",
+    ];
+    let mut rows = vec![header.iter().map(|h| text(h)).collect::<Vec<_>>()];
+    for v in vehicles {
+        let status = if v.archived_at.is_some() { "Archived".to_string() } else { capitalize(&v.status) };
+        rows.push(vec![
+            text(&v.stock_number),
+            text(&v.vin),
+            num(v.year.map(|y| y as f64)),
+            text(&v.make),
+            text(&v.model),
+            text(&v.trim),
+            text(&status),
+            text(if v.published { "Yes" } else { "No" }),
+            num(v.asking_price.as_deref().and_then(|p| p.parse().ok())),
+            num(v.mileage.map(|m| m as f64)),
+            text(&v.exterior_color),
+            text(&v.interior_color),
+            text(&v.body_style),
+            Cell::Number(v.photo_count as f64),
+            Cell::Number(v.days_in_inventory as f64),
+            date(&v.created_at),
+            date(&v.updated_at),
+            text(&v.drive_folder_id.as_deref().map(|id| format!("https://drive.google.com/drive/folders/{id}")).unwrap_or_default()),
+        ]);
+    }
+    rows
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Rewrite the "All inventory" tab in the website spreadsheet, adding the tab the first time.
+/// ponytail: the whole tab every time; write only changed rows if inventory passes a few thousand.
+pub async fn write_all_tab(core: &Arc<Core>) -> AppResult<Outcome> {
+    let g = core.read(settings::google)?;
+    if g.spreadsheet_id.is_empty() {
+        return Err(google::not_set_up());
+    }
+    let rows = core.read(|c| Ok(all_tab_rows(&crate::vehicles::all(c)?)))?;
+    let existing = google::sheet_info(core, &g.spreadsheet_id).await?.into_iter().find(|(_, t)| t == ALL_TAB_TITLE);
+    let sheet_id = match existing {
+        Some((id, _)) => id,
+        None => {
+            let r = google::batch_update(
+                core,
+                &g.spreadsheet_id,
+                &json!({"requests": [{"addSheet": {"properties": {"title": ALL_TAB_TITLE}}}]}),
+            )
+            .await?;
+            r["replies"][0]["addSheet"]["properties"]["sheetId"]
+                .as_i64()
+                .ok_or_else(|| AppError::provider("Google didn't return the new “All inventory” tab."))?
+        }
+    };
+    let width = rows[0].len();
+    let body = json!({"requests": [
+        {"updateSheetProperties": {
+            "properties": {"sheetId": sheet_id, "gridProperties": {"rowCount": rows.len().max(2), "columnCount": width, "frozenRowCount": 1}},
+            "fields": "gridProperties.rowCount,gridProperties.columnCount,gridProperties.frozenRowCount"
+        }},
+        {"updateCells": {
+            "range": {"sheetId": sheet_id},
+            "rows": rows.iter().map(|r| json!({"values": r.iter().map(Cell::json).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "fields": "userEnteredValue"
+        }},
+        {"repeatCell": {
+            "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1},
+            "cell": {"userEnteredFormat": {"textFormat": {"bold": true}}},
+            "fields": "userEnteredFormat.textFormat.bold"
+        }}
+    ]});
+    google::batch_update(core, &g.spreadsheet_id, &body).await?;
+    Ok(Outcome::Done(format!("{} vehicle(s) written to the “{ALL_TAB_TITLE}” tab", rows.len() - 1)))
 }
 
 /// Check the vehicle's own web page shows it (only when a page address pattern is set).
@@ -817,5 +937,126 @@ mod tests {
         assert!(appended.contains("Available"));
         let (a, c) = core.read(|c| Ok((crate::vehicles::get(c, &ids[0])?, crate::vehicles::get(c, &ids[2])?))).unwrap();
         assert_eq!((a.web_state.as_str(), c.web_state.as_str()), ("awaiting_refresh", "unpublished"));
+    }
+
+    async fn fake_sheets() -> (wiremock::MockServer, Arc<Core>) {
+        let server = wiremock::MockServer::start().await;
+        let mut core = Core::memory(tempfile::tempdir().unwrap().keep()).unwrap();
+        core.endpoints.point_at(&server.uri());
+        let core = Arc::new(core);
+        google::test_sign_in(&core);
+        core.tx(|c| {
+            let mut g = settings::google(c)?;
+            (g.spreadsheet_id, g.sheet_title, g.sheet_id) = ("S1".into(), "Inventory".into(), Some(7));
+            settings::save_google(c, &g)
+        })
+        .unwrap();
+        (server, core)
+    }
+
+    async fn batches(server: &wiremock::MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with(":batchUpdate"))
+            .map(|r| String::from_utf8_lossy(&r.body).to_string())
+            .collect()
+    }
+
+    /// Every vehicle reaches the "All inventory" tab (drafts too), private values never do, and
+    /// the tab is added the first time.
+    #[tokio::test]
+    async fn all_tab_lists_every_vehicle_without_costs() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let (server, core) = fake_sheets().await;
+        let who = crate::audit::Actor::system();
+        core.tx(|c| {
+            for make in ["Honda", "Ford"] {
+                crate::vehicles::create(
+                    c,
+                    &who,
+                    &crate::vehicles::Input {
+                        make: Some(make.into()),
+                        purchase_price: Some(Some("1234.56".into())),
+                        notes: Some("SECRET-NOTE".into()),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        Mock::given(method("GET"))
+            .and(path("/sheets/v4/spreadsheets/S1"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"sheets": [{"properties": {"sheetId": 7, "title": "Inventory"}}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/sheets/v4/spreadsheets/S1:batchUpdate"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"replies": [{"addSheet": {"properties": {"sheetId": 42}}}]})))
+            .mount(&server)
+            .await;
+        let out = write_all_tab(&core).await.unwrap();
+        assert!(matches!(out, Outcome::Done(m) if m.starts_with("2 vehicle")));
+        let sent = batches(&server).await;
+        assert_eq!(sent.len(), 2, "add the tab, then write it");
+        assert!(sent[0].contains("addSheet") && sent[0].contains(ALL_TAB_TITLE) && !sent[0].contains("\"index\""));
+        let w: Value = serde_json::from_str(&sent[1]).unwrap();
+        assert_eq!(w["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["rowCount"], 3, "header + 2");
+        assert_eq!(w["requests"][1]["updateCells"]["range"]["sheetId"], 42);
+        assert!(!w["requests"].to_string().contains("\"sheetId\":7"), "the website tab is never touched");
+        assert!(sent[1].contains("Honda") && sent[1].contains("Ford") && sent[1].contains("Draft"));
+        assert!(!sent[1].contains("1234.56") && !sent[1].contains("SECRET"), "{}", sent[1]);
+    }
+
+    /// A listed vehicle whose row already matches isn't written again, so it stays verified live
+    /// (saving a private field, or a scheduled full sync, used to reset that).
+    #[tokio::test]
+    async fn unchanged_listing_is_not_rewritten() {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, ResponseTemplate};
+        let (server, core) = fake_sheets().await;
+        let who = crate::audit::Actor::system();
+        let vin = "1HGCM82633A004352";
+        let (id, row) = core
+            .tx(|c| {
+                let mut w = settings::website(c)?;
+                w.min_photos = 0;
+                settings::save_website(c, &w)?;
+                let v = crate::vehicles::create(
+                    c,
+                    &who,
+                    &crate::vehicles::Input { make: Some("Honda".into()), asking_price: Some(Some("4995".into())), ..Default::default() },
+                )?;
+                c.execute(
+                    "UPDATE vehicles SET vin = ?1, status = 'available', published = 1, synced_vin = ?1, synced_at = '2026-01-01T00:00:00.000Z', verified_live_at = '2026-01-02T00:00:00.000Z', web_state = 'live' WHERE id = ?2",
+                    params![vin, v.id],
+                )?;
+                let v = crate::vehicles::get(c, &v.id)?;
+                let headers = template_headers();
+                let (cols, _) = resolve(&headers, &mapping(c)?);
+                let mut row = vec![String::new(); headers.len()];
+                for (col, cell) in row_for(c, &v, &cols)? {
+                    row[col] = cell.display();
+                }
+                crate::sync::vehicle_changed(c, &v.id)?;
+                Ok((v.id, row))
+            })
+            .unwrap();
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/sheets/v4/spreadsheets/S1/values/.*"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"values": [template_headers(), row]})))
+            .mount(&server)
+            .await;
+        let out = reconcile(&core, std::slice::from_ref(&id)).await.unwrap();
+        assert!(matches!(&out[&id], Ok(Outcome::Done(m)) if m.contains("up to date")));
+        assert!(batches(&server).await.is_empty(), "nothing written");
+        let v = core.read(|c| crate::vehicles::get(c, &id)).unwrap();
+        assert_eq!((v.web_state.as_str(), v.verified_live_at.is_some()), ("live", true));
     }
 }

@@ -7,7 +7,7 @@ sheet. Nothing on the website itself changes.
 ## Switching the website to the app's sheet
 
 1. Let the app create its sheet (Settings → Google → Website inventory sheet).
-2. Import the current inventory (Settings → Import; a CSV download of today's sheet works) and
+2. Import the current inventory (Inventory → Import; a CSV download of today's sheet works) and
    publish the vehicles that should be listed. Wait for Synchronization to show nothing waiting.
 3. Compare the app's sheet with the old one.
 4. In PitStop, point the `sac-car-inventory` collection at the new sheet (same tab name and
@@ -44,6 +44,9 @@ What the widget does with them, and what the app does about it:
   rows deleted. Other columns, formatting and rows the app didn't write are left alone.
 - People can still edit the sheet, but the app overwrites its own columns on the next sync of
   that vehicle. Make changes in the app.
+- The app also keeps a second tab, **All inventory**, listing every vehicle for staff (no costs
+  or notes). It never touches the "Inventory" tab's rows. After the first sync with 0.3.0, check
+  that the website still shows the inventory, since how PitStop chooses its tab hasn't been confirmed.
 
 ## How quickly the website changes
 

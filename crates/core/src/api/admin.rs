@@ -595,7 +595,7 @@ async fn ca_cert(State(core): S) -> AppResult<Response> {
 async fn backups(State(core): S, me: Me) -> J {
     me.require("backups.manage")?;
     Ok(Json(
-        json!({"files": crate::backup::list(&core.paths.backups())?, "history": crate::backup_jobs::history(&core)?, "dir": core.paths.backups()}),
+        json!({"files": crate::backup::list(&core.paths.backups())?, "history": crate::backup_jobs::history(&core)?, "dir": core.paths.backups(), "schedule": core.read(crate::settings::app)?.backup_schedule}),
     ))
 }
 

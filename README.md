@@ -7,7 +7,10 @@ public listing to the Google Sheet the website (PitStop / BOLT ON) reads, and pu
 Google Drive, so the website keeps working when the computer is off.
 
 The local database is the source of truth. Google is a copy for the website; everything waits in
-a queue and retries when the internet or Google is unavailable.
+a queue and retries when the internet or Google is unavailable. Saving a vehicle sends it to Google
+straight away, the spreadsheet also gets an "All inventory" tab listing every vehicle, and a full
+sync and backups run on schedules you choose. Inventory → Import brings in many vehicles at once
+from a spreadsheet, a folder or zip of photos, or a dealer or auction web page.
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
@@ -77,7 +80,7 @@ Needs Rust (stable), Node 24, and on Linux the WebKitGTK 4.1 development package
 ```sh
 npm ci
 npm run build                 # the web app (also fetches the OCR models once)
-cargo test --workspace        # 77 backend tests
+cargo test --workspace        # 85 backend tests
 npm test                      # UI logic tests
 npm run e2e                   # walks through the real UI (needs: npx playwright install chromium)
 npx tauri dev                 # the desktop app

@@ -22,6 +22,10 @@ pub const DOCUMENT: &str = "document_upload";
 pub const VIN_REPORT: &str = "vin_report_upload";
 pub const BACKUP: &str = "backup_upload";
 pub const VERIFY: &str = "verify_live";
+/// The "All inventory" tab: every vehicle, rewritten after changes. Target is always "all".
+pub const ALL_TAB: &str = "sheet_all";
+/// Sync history only: a scheduled full sync ran.
+pub const FULL_SYNC: &str = "full_sync";
 
 pub fn label(kind: &str) -> &'static str {
     match kind {
@@ -32,6 +36,8 @@ pub fn label(kind: &str) -> &'static str {
         VIN_REPORT => "VIN report upload",
         BACKUP => "Backup upload",
         VERIFY => "Website check",
+        ALL_TAB => "All inventory tab (Google Sheets)",
+        FULL_SYNC => "Scheduled full sync",
         _ => "Job",
     }
 }
@@ -52,6 +58,7 @@ pub fn enqueue(conn: &Connection, kind: &str, target: &str) -> AppResult<()> {
 
 /// A vehicle changed: work out whether the website needs updating and say so on the vehicle.
 pub fn vehicle_changed(conn: &Connection, id: &str) -> AppResult<()> {
+    enqueue(conn, ALL_TAB, "all")?;
     let v = crate::vehicles::get(conn, id)?;
     let has_row: bool = db::exists(conn, "SELECT 1 FROM vehicles WHERE id = ?1 AND synced_vin IS NOT NULL", [id])?;
     if v.wants_listing() || has_row {
@@ -187,7 +194,24 @@ pub fn resync_all(conn: &Connection) -> AppResult<usize> {
     for p in &photos {
         enqueue(conn, PHOTO, p)?;
     }
-    Ok(ids.len() + photos.len())
+    enqueue(conn, ALL_TAB, "all")?;
+    Ok(ids.len() + photos.len() + 1)
+}
+
+/// When the scheduled full sync last ran.
+pub fn last_full_sync(conn: &Connection) -> AppResult<Option<chrono::DateTime<chrono::Utc>>> {
+    let at: Option<String> = conn.query_row("SELECT MAX(at) FROM sync_history WHERE kind = ?1", [FULL_SYNC], |r| r.get(0))?;
+    Ok(at.and_then(|a| chrono::DateTime::parse_from_rfc3339(&a).ok()).map(|t| t.with_timezone(&chrono::Utc)))
+}
+
+/// The scheduled full sync: queue everything again and note that it ran.
+pub fn full_sync(conn: &Connection) -> AppResult<usize> {
+    let n = resync_all(conn)?;
+    conn.execute(
+        "INSERT INTO sync_history (id, job_id, kind, target_id, outcome, message, at) VALUES (?1, NULL, ?2, 'all', 'ok', ?3, ?4)",
+        params![db::new_id(), FULL_SYNC, format!("{n} items queued"), db::now()],
+    )?;
+    Ok(n)
 }
 
 /// What a job run said.
@@ -256,6 +280,7 @@ async fn run_one(core: &Arc<Core>, kind: &str, target: &str) -> AppResult<Outcom
         VIN_REPORT => crate::drive_sync::vin_report(core, target).await,
         BACKUP => crate::drive_sync::backup(core, target).await,
         VERIFY => crate::publish::verify_live(core, target).await,
+        ALL_TAB => crate::publish::write_all_tab(core).await,
         _ => Err(AppError::Other(format!("Unknown job kind {kind}"))),
     }
 }
@@ -322,6 +347,14 @@ pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
             core.emit("vehicles", Some(target));
         }
     }
+    // Last, so it sees what the jobs above changed.
+    for (id, k, target) in due.iter().filter(|(_, k, _)| k == ALL_TAB) {
+        let r = run_one(core, k, target).await;
+        if let Err(e) = &r {
+            tracing::warn!("{}: {e}", label(k));
+        }
+        finish(core, id, k, target, &started, &r, max_attempts)?;
+    }
     core.emit("sync", None);
     Ok(due.len())
 }
@@ -330,10 +363,24 @@ pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
 pub async fn worker(core: Arc<Core>) {
     loop {
         let app = core.read(crate::settings::app).unwrap_or_default();
-        if app.auto_sync
-            && let Err(e) = run_due(&core).await
-        {
-            tracing::warn!("sync: {e}");
+        let last = core.read(last_full_sync).unwrap_or(None);
+        let full = app.sync_schedule.is_due(last, chrono::Local::now());
+        if full && let Err(e) = core.tx(full_sync) {
+            tracing::warn!("full sync: {e}");
+        }
+        // With "send right away" off, the schedule is the only time changes go out, so it sends
+        // everything due (a pass takes at most 200 jobs; ones that can't go yet wait for later).
+        if app.auto_sync || full {
+            loop {
+                match run_due(&core).await {
+                    Ok(n) if full && !app.auto_sync && n >= 200 => continue,
+                    Ok(_) => break,
+                    Err(e) => {
+                        tracing::warn!("sync: {e}");
+                        break;
+                    }
+                }
+            }
         }
         // Backups don't depend on sync being on.
         if let Err(e) = crate::backup_jobs::maybe_auto_backup(&core) {
@@ -375,6 +422,18 @@ mod tests {
         enqueue(&conn, SHEET, "v1").unwrap();
         let id: String = conn.query_row("SELECT id FROM sync_jobs", [], |r| r.get(0)).unwrap();
         assert!(cancel(&conn, &id).is_err());
+    }
+
+    #[test]
+    fn full_sync_queues_the_tab_and_is_remembered() {
+        let conn = db::open_memory().unwrap();
+        assert!(last_full_sync(&conn).unwrap().is_none());
+        full_sync(&conn).unwrap();
+        assert!(
+            db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = 'all' AND status = 'queued'", [ALL_TAB]).unwrap()
+        );
+        assert!(last_full_sync(&conn).unwrap().is_some_and(|t| (chrono::Utc::now() - t).num_seconds() < 60));
+        assert_eq!(history(&conn, 5).unwrap()[0]["label"], "Scheduled full sync");
     }
 
     #[test]
