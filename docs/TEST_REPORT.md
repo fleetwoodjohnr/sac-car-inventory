@@ -14,13 +14,14 @@ Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (75 tests)
+### Backend (77 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
   without CSRF refused; `.local` host accepted; sign-in rate limit after 5 failures (429) and
   audited; employees can't see or change costs; viewers can't create; deactivating a user ends
-  their sessions; large uploads (3 MB import, restore of a backup with a 3 MB photo).
+  their sessions; large uploads (3 MB import, restore of a backup with a 3 MB photo); live
+  events with no id still carry data, so browsers deliver them.
 - **Website sheet**: against a fake Sheets API, one sync writes updates before deletes, targets
   the right row by VIN, deletes only the app's own row, appends new vehicles, holds back a
   vehicle whose photos aren't online, never sends a private value (costs, notes), and sets
@@ -47,7 +48,8 @@ Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
   duplicate VIN/stock detection, status and price history; photo re-encode strips metadata,
   rotate/crop from the original; CSV/XLSX import preview and commit, formula-injection-safe
   export; backup → restore round trip with photos, damaged backups refused; "Erase everything"
-  empties the database, photos and Google sign-in but keeps the logs; migrations from
+  empties the database, photos and Google sign-in but keeps the logs; a Fedora reinstall (new
+  install id) deletes the old data while updates keep it; migrations from
   empty, newer databases refused; secrets redacted from logs.
 
 ### End-to-end walk (`e2e/run.mjs`)

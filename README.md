@@ -48,7 +48,9 @@ code in Settings → Phones & network), sign in, and add a vehicle by scanning o
 4. Add employees in Settings → Users, and have them open the address shown in Settings → Phones &
    network on their phones.
 
-Updates install from inside the app (Settings → Updates) and keep all data. To start over, use
+Updates install from inside the app (Settings → Updates) and keep all data. On Fedora, update by
+installing the newer RPM over the installed one (`sudo dnf install ./…x86_64.rpm`); Fedora's `rpm`
+refuses the app's own update because the package isn't GPG-signed. To start over, use
 Settings → Application → **Erase everything…**; uninstalling on Windows also deletes the data
 unless you untick the box. More in [docs/INSTALL.md](docs/INSTALL.md): firewall, where the data
 is, moving to a new computer, uninstalling.
@@ -75,7 +77,7 @@ Needs Rust (stable), Node 24, and on Linux the WebKitGTK 4.1 development package
 ```sh
 npm ci
 npm run build                 # the web app (also fetches the OCR models once)
-cargo test --workspace        # 75 backend tests
+cargo test --workspace        # 77 backend tests
 npm test                      # UI logic tests
 npm run e2e                   # walks through the real UI (needs: npx playwright install chromium)
 npx tauri dev                 # the desktop app

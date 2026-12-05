@@ -419,3 +419,24 @@ async fn first_sign_in_makes_folders_and_sheet() {
     let e = crate::google::file_meta(&core, "off").await.unwrap_err().to_string();
     assert!(e.contains("Turn this API on") && e.contains("console.developers.google.com"), "{e}");
 }
+
+#[tokio::test]
+async fn live_events_without_an_id_still_carry_data() {
+    // Browsers drop server-sent events with no data line, so a page never heard "google".
+    let t = setup();
+    let (tok, _) = t.admin().await;
+    let mut req = Request::builder()
+        .uri("/api/events")
+        .header("host", "127.0.0.1:5000")
+        .header("cookie", format!("{COOKIE}={tok}"))
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new([127, 0, 0, 1].into(), 50000)));
+    let resp = t.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.into_body();
+    t.core.emit("google", None);
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await.unwrap().unwrap().unwrap();
+    let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+    assert!(text.contains("event: google\n") && text.contains("data: -\n"), "{text:?}");
+}

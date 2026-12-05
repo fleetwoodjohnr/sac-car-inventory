@@ -56,7 +56,10 @@ changed form is stored as *pending* and is used only after an administrator appr
 
 Settings → Updates → Check. Installing makes a backup first, then installs and restarts. Updates
 come from this repository's GitHub Releases and are installed only if signed with the app's update
-key. RPM installs ask for your password (they use `rpm -U`).
+key. On Fedora, install the newer RPM over the installed one instead
+(`sudo dnf install ./…x86_64.rpm`, no remove first): the in-app update uses `rpm -U`, which current
+Fedora refuses for packages without a GPG signature. That keeps all data; removing the app first
+starts fresh.
 
 ## Import and export
 

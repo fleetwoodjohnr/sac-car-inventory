@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.2] - 2026-12-05
+
+- After signing in to Google the app now shows it's connected straight away. Live updates that
+  weren't about one vehicle (Google connected, an import finished, a restore, network changes)
+  never reached the screen, so it only changed after leaving the page or restarting.
+- The help under **Sign in with Google** now reads "If Google says “Access blocked…”", so it
+  isn't mistaken for the app's own status.
+- Fedora: removing the app and installing it again starts fresh, as on Windows. The first start
+  deletes the earlier data (vehicles, photos, documents, users, settings and backups) and forgets
+  the old Google sign-in. Updating (`sudo dnf install` the newer RPM
+  over the installed one) keeps everything. Uninstalling also closes a copy still running in the
+  tray.
+
 ## [0.2.1] - 2026-12-04
 
 - Links that open a new tab (the Google Cloud steps in setup, the website sheet, a vehicle's

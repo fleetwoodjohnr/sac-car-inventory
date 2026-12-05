@@ -99,9 +99,10 @@ async fn events(State(core): S, _me: Me) -> Sse<impl futures_util::Stream<Item =
     let rx = tokio_stream::wrappers::BroadcastStream::new(core.events.subscribe());
     let stream = rx.map(|e| {
         Ok(match e {
-            Ok(ev) => Event::default().event(ev.topic).data(ev.id.unwrap_or_default()),
+            // Never empty: browsers drop events that have no data.
+            Ok(ev) => Event::default().event(ev.topic).data(ev.id.as_deref().unwrap_or("-")),
             // Missed events: tell the page to refresh everything.
-            Err(_) => Event::default().event("all").data(""),
+            Err(_) => Event::default().event("all").data("-"),
         })
     });
     Sse::new(stream).keep_alive(KeepAlive::default())

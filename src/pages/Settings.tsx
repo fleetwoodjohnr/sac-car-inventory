@@ -503,7 +503,7 @@ export function GoogleSection() {
             </div>
             {d.client && (
               <details className="text-[13px]">
-                <summary className="cursor-pointer text-text-2">Google says “Access blocked: … has not completed the Google verification process”</summary>
+                <summary className="cursor-pointer text-text-2">If Google says “Access blocked: … has not completed the Google verification process”</summary>
                 <p className="mt-2 text-text-2">
                   The sign-in app is still in Testing. In Google Cloud, open <Ext href="https://console.cloud.google.com/auth/audience">Audience</Ext> for the same project, press <strong>Publish app</strong> → <strong>Confirm</strong>, then sign in again. (Adding the account under <strong>Test users</strong> also works, but Google then signs the app out every 7 days.)
                 </p>

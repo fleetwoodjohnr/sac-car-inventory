@@ -88,6 +88,9 @@ restarts into setup. The website sheet and Drive files stay in Google. Download 
 Windows: Settings → Apps. **Delete the application data** is ticked, so the next install starts
 fresh; untick it to keep the inventory. Updates installed from inside the app never remove data.
 
-Fedora: `sudo dnf remove surratt-auto-inventory-manager` can't reach your home folder, so the data
-stays. For a fresh start, use **Erase everything…** (above) before removing the app, or delete
-`~/.local/share/com.surrattauto.inventory` yourself.
+Fedora: `sudo dnf remove surratt-auto-inventory-manager` (it also closes the app if it's still
+in the tray). Installing it again starts fresh: the first start deletes the earlier data, backups
+included, and forgets the old Google sign-in. To keep the inventory, download a backup first
+(Backups → Back up now → Download) and restore it after installing. To update instead, install the newer RPM
+over the installed one without removing it (`sudo dnf install ./…x86_64.rpm`): that keeps
+everything. The AppImage keeps its data; use **Erase everything…** (above) to start over.

@@ -67,6 +67,32 @@ impl Paths {
     }
 }
 
+/// Where the Fedora package writes its install id (see linux/allow-phones.sh).
+pub const INSTALL_ID: &str = "/var/lib/com.surrattauto.inventory/install-id";
+
+/// The RPM writes a new install id when the package is installed, not when it's updated. Data
+/// an earlier, since removed install left in `root` is deleted, so removing the app and
+/// installing it again starts fresh (as the Windows uninstaller does). An id starting `kept-`
+/// marks an update from a copy without install ids, whose data stays. Call before anything opens
+/// the folder. Returns whether old data was deleted.
+pub fn fresh_after_reinstall(stamp: &Path, root: &Path) -> bool {
+    let Some(id) = std::fs::read_to_string(stamp).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let mine = root.join("install-id");
+    let ours = std::fs::read_to_string(&mine).ok().map(|s| s.trim().to_string());
+    if ours.as_deref() == Some(id.as_str()) {
+        return false;
+    }
+    let reinstalled = Paths::new(root.to_path_buf()).db().exists() && (ours.is_some() || !id.starts_with("kept-"));
+    // Keep the old id if deleting fails, so the next start tries again.
+    if reinstalled && std::fs::remove_dir_all(root).is_err() {
+        return false;
+    }
+    let _ = std::fs::create_dir_all(root).and_then(|()| std::fs::write(&mine, &id));
+    reinstalled
+}
+
 /// $SAC_DATA_DIR wins (tests, portable installs), else the platform dir.
 pub fn data_root(platform_dir: &Path) -> PathBuf {
     std::env::var_os("SAC_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| platform_dir.to_path_buf())
@@ -380,5 +406,45 @@ mod tests {
         assert!(core.paths.logs().join("app.log").exists());
         assert_eq!(core.secrets.get("google:refresh").unwrap(), None);
         assert!(!crate::google::connected(&core));
+    }
+
+    #[test]
+    fn reinstall_deletes_old_data_but_updates_keep_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stamp, root) = (dir.path().join("install-id"), dir.path().join("app"));
+        let with_data = |id: Option<&str>| {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("inventory.db"), b"db").unwrap();
+            if let Some(id) = id {
+                std::fs::write(root.join("install-id"), id).unwrap();
+            }
+        };
+        let id = |s: &str| std::fs::write(&stamp, s).unwrap();
+
+        // No package id (AppImage, Windows): nothing happens.
+        with_data(None);
+        assert!(!fresh_after_reinstall(&stamp, &root));
+        assert!(!root.join("install-id").exists());
+        // Same install: kept.
+        id("a\n");
+        with_data(Some("a"));
+        assert!(!fresh_after_reinstall(&stamp, &root));
+        assert!(root.join("inventory.db").exists());
+        // An update from a copy without install ids: kept, and adopts the id.
+        id("kept-b");
+        with_data(None);
+        assert!(!fresh_after_reinstall(&stamp, &root));
+        assert!(root.join("inventory.db").exists());
+        assert_eq!(std::fs::read_to_string(root.join("install-id")).unwrap(), "kept-b");
+        // Removed and installed again: deleted, an empty folder with the new id.
+        id("c");
+        assert!(fresh_after_reinstall(&stamp, &root));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(root.join("install-id")).unwrap(), "c");
+        // Installed fresh over data from a copy without install ids: deleted too.
+        with_data(None);
+        assert!(fresh_after_reinstall(&stamp, &root));
+        assert!(!root.join("inventory.db").exists());
     }
 }

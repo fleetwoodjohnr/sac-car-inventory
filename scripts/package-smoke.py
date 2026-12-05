@@ -58,9 +58,11 @@ def linux(bundle):
     rpm = one(f"{bundle}/**/*.rpm")
     script = (
         "set -e; P=\"/pkg/$(basename \"$RPM\")\"; dnf install -y \"$P\" >/dev/null; "
+        # A new install gets an install id (fresh start after a reinstall); removing forgets it.
+        "test -s /var/lib/com.surrattauto.inventory/install-id; "
         f"command -v {EXE}; d=$(mktemp -d); SAC_DATA_DIR=$d {EXE} --self-test; cp $d/self-test.json /out/; "
         "dnf remove -y \"$(rpm -qp --qf '%{NAME}' \"$P\")\" >/dev/null; "
-        f"hash -r; ! command -v {EXE}"
+        f"hash -r; test ! -e /var/lib/com.surrattauto.inventory; ! command -v {EXE}"
     )
     out = tempfile.mkdtemp(prefix="sac-rpm-")
     engine = shutil.which("docker") or shutil.which("podman")

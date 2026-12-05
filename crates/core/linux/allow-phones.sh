@@ -7,6 +7,18 @@
 #
 # The RPM runs this after installing or updating ($1 is set); the app runs it through pkexec
 # when an administrator presses "Allow phones to connect" (no $1, ports in the environment).
+# A new install ($1 is 1) gets a new install id: the app moves data an earlier, removed install
+# left behind aside, so it starts fresh. Updates keep the id; updating a copy from before
+# install ids marks its data as kept.
+if [ -n "$1" ]; then
+  id=/var/lib/com.surrattauto.inventory/install-id
+  mkdir -p "${id%/*}"
+  if [ "$1" = 1 ]; then
+    cat /proc/sys/kernel/random/uuid > "$id"
+  elif [ ! -s "$id" ]; then
+    echo "kept-$(cat /proc/sys/kernel/random/uuid)" > "$id"
+  fi
+fi
 http=${SAC_HTTP_PORT:-80}
 https=${SAC_HTTPS_PORT:-443}
 low=$(( http < https ? http : https ))

@@ -1,5 +1,9 @@
 # Undo allow-phones.sh when the app is uninstalled ($1 is 0), not when it's updated.
 [ "$1" = 0 ] || exit 0
+# Close copies still running (in the tray), so the next install starts instead of handing over
+# to them, and forget the install id, so it starts fresh.
+pkill -x sac-inventory 2>/dev/null
+rm -rf /var/lib/com.surrattauto.inventory
 if [ -f /etc/sysctl.d/60-sac-inventory.conf ]; then
   rm -f /etc/sysctl.d/60-sac-inventory.conf
   # Back to the kernel default, then whatever other settings files ask for.

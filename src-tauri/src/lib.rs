@@ -350,6 +350,11 @@ pub fn run(background: bool) {
             let _ = APP.set(app.handle().clone());
             let platform = app.path().app_data_dir().unwrap_or_else(|e| fatal("cannot find the application data folder", e));
             let paths = Paths::new(state::data_root(&platform));
+            // Fedora: the package was removed and installed again, so start fresh (before
+            // anything, logs and the webview included, opens the folder).
+            #[cfg(target_os = "linux")]
+            let wiped = std::env::var_os("SAC_DATA_DIR").is_none()
+                && state::fresh_after_reinstall(std::path::Path::new(state::INSTALL_ID), &paths.root);
             if let Err(e) = paths.ensure() {
                 fatal("cannot create the data folder", e);
             }
@@ -360,6 +365,10 @@ pub fn run(background: bool) {
                 Err(e) => eprintln!("sac-inventory: logging disabled: {e}"),
             }
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+            #[cfg(target_os = "linux")]
+            if wiped {
+                tracing::warn!("reinstalled: deleted the earlier install's data");
+            }
             // Text-recognition models for reading VINs from photos.
             sac_core::scan::set_models_dir(ocr_dir(app.path().resource_dir().ok()));
             let host = Arc::new(DesktopHost { pending: Mutex::new(None) });

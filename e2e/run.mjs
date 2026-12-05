@@ -86,8 +86,19 @@ try {
   await page.getByLabel("Already in inventory").selectOption("update");
   await page.getByRole("button", { name: "Preview" }).click();
   await page.getByText("1 update").waitFor();
+  // Live updates with no id ("the list changed", "Google connected") must reach the page too.
+  await page.evaluate(
+    () =>
+      new Promise((ok) => {
+        const es = new EventSource("/api/events");
+        window.__live = [];
+        es.addEventListener("vehicles", (e) => window.__live.push(e.data));
+        es.onopen = ok;
+      }),
+  );
   await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByText(/Imported:/).waitFor();
+  await page.waitForFunction(() => window.__live.includes("-"), null, { timeout: 10000 });
 
   // Every page renders
   for (const p of ["/inventory", "/sync", "/vin", "/documents", "/activity", "/backups", "/settings/network", "/settings/google", "/settings/users", "/settings/diagnostics"]) {
