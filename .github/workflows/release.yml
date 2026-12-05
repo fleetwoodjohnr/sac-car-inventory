@@ -110,6 +110,8 @@ jobs:
           pre=""
           latest="--latest"
           if [[ "$RELEASE_TAG" == *-* ]]; then pre="--prerelease"; latest=""; fi
+          # The website sheet's columns, for setting up or checking the BOLT ON collection.
+          cp templates/inventory-template.csv release-artifacts/
           gh release create "$RELEASE_TAG" --verify-tag --draft $pre --title "Surratt Auto Inventory Manager $RELEASE_TAG" --notes-file release-artifacts/RELEASE_NOTES.md
           find release-artifacts -type f ! -name RELEASE_NOTES.md -print0 | xargs -0 -n 1 gh release upload "$RELEASE_TAG"
           gh release edit "$RELEASE_TAG" --draft=false $latest

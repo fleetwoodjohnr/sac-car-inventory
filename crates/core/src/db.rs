@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension};
 use rust_decimal::Decimal;
 use std::path::Path;
 
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_default_ports.sql")];
 
 pub fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
@@ -154,6 +154,36 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", schema_version() + 1).unwrap();
         assert!(migrate(&mut conn, |_, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn moves_old_default_ports_only() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let set = |c: &Connection, k: &str, port: u16, https: u16| {
+            c.execute("INSERT INTO application_settings (key, value) VALUES (?1, json_object('server', json_object('port', ?2, 'https_port', ?3)))", rusqlite::params![k, port, https]).unwrap();
+        };
+        set(&conn, "app", 8080, 8443);
+        set(&conn, "other", 8080, 8443);
+        migrate(&mut conn, |_, _| Ok(())).unwrap();
+        let ports = |c: &Connection, k: &str| -> (i64, i64) {
+            c.query_row(
+                "SELECT value ->> '$.server.port', value ->> '$.server.https_port' FROM application_settings WHERE key = ?1",
+                [k],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(ports(&conn, "app"), (80, 443));
+        assert_eq!(ports(&conn, "other"), (8080, 8443), "only the app settings");
+        // A port someone chose on purpose stays.
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        set(&conn, "app", 9000, 8443);
+        migrate(&mut conn, |_, _| Ok(())).unwrap();
+        assert_eq!(ports(&conn, "app"), (9000, 8443));
     }
 
     #[test]

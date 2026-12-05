@@ -125,12 +125,11 @@ function Shell({ session }: { session: Session }) {
   );
   const side = (
     <div className="flex h-full flex-col bg-side">
-      <div className="flex items-center gap-2.5 px-4 py-4">
-        <img src="/icon.svg" alt="" className="size-8" />
-        <div className="leading-tight text-white">
-          <div className="font-semibold">Surratt Auto</div>
-          <div className="text-[12px] text-side-text/80">Inventory Manager</div>
+      <div className="px-4 py-4">
+        <div className="rounded-lg bg-white px-2.5 py-2">
+          <img src="/brand/surratt-logo-horizontal.jpg" alt="Surratt Auto Center" className="w-full" />
         </div>
+        <div className="mt-1.5 text-[12px] tracking-wide text-side-text/80 uppercase">Inventory Manager</div>
       </div>
       <div className="flex-1 overflow-auto">{nav}</div>
       <div className="border-t border-white/10 p-3 text-[13px] text-side-text">
@@ -157,7 +156,7 @@ function Shell({ session }: { session: Session }) {
           <Button variant="ghost" size="sm" aria-label="Menu" onClick={() => setOpen(true)}>
             {open ? <X className="size-5" /> : <Menu className="size-5" />}
           </Button>
-          <img src="/icon.svg" alt="" className="size-6" />
+          <img src="/brand/surratt-mark.png" alt="" className="size-7" />
           <span className="font-semibold">Surratt Auto Inventory</span>
         </header>
         {session.user.must_change_password && <ChangePasswordBanner />}

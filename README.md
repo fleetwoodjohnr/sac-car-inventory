@@ -29,7 +29,7 @@ Needs Rust (stable), Node 24, and on Linux the WebKitGTK 4.1 development package
 ```sh
 npm ci
 npm run build                 # the web app (also fetches the OCR models once)
-cargo test --workspace        # 71 backend tests
+cargo test --workspace        # 74 backend tests
 npm test                      # UI logic tests
 npm run e2e                   # walks through the real UI (needs: npx playwright install chromium)
 npx tauri dev                 # the desktop app

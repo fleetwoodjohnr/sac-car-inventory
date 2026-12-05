@@ -15,7 +15,7 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 const port = 17000 + Math.floor(Math.random() * 1000);
 const B = `http://127.0.0.1:${port}`;
-const server = spawn(bin, ["--headless"], { env: { ...process.env, SAC_DATA_DIR: data, SAC_PORT: String(port) }, stdio: "inherit" });
+const server = spawn(bin, ["--headless"], { env: { ...process.env, SAC_DATA_DIR: data, SAC_PORT: String(port), SAC_SECRET_STORE: "memory" }, stdio: "inherit" });
 
 const errors = [];
 let browser;

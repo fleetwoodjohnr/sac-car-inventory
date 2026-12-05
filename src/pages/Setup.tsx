@@ -16,8 +16,10 @@ export default function Setup({ status, session }: { status: SetupStatus; sessio
   return (
     <div className="min-h-full bg-bg p-3 sm:p-6">
       <div className="mx-auto max-w-4xl">
-        <div className="mb-4 flex items-center gap-3">
-          <img src="/icon.svg" alt="" className="size-10" />
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="shrink-0 rounded-lg bg-white px-2.5 py-1.5">
+            <img src="/brand/surratt-logo-horizontal.jpg" alt="Surratt Auto Center" className="h-8" />
+          </div>
           <div>
             <h1 className="text-xl font-semibold">Set up the Surratt Auto Inventory Manager</h1>
             <p className="text-text-2">Version {status.version}</p>
@@ -51,7 +53,7 @@ export default function Setup({ status, session }: { status: SetupStatus; sessio
         )}
         {step === 3 && (
           <Card title="Google Drive and the website sheet" actions={<Button onClick={next}>Next</Button>}>
-            <p className="mb-3 text-text-2">Photos and documents go to Google Drive; the website reads its inventory from a Google Sheet. You can do this later in Settings → Google.</p>
+            <p className="mb-3 text-text-2">Photos and documents go to Google Drive; the website reads its inventory from a Google Sheet. Sign in once and the app makes its Drive folder and the website sheet by itself. You can also do this later in Settings → Google.</p>
             <GoogleSection />
           </Card>
         )}

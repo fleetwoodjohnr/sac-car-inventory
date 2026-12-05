@@ -179,24 +179,43 @@ function AppSection() {
 
 // ---------------------------------------------------------------- network
 
-type Lan = { enabled: boolean; http_url: string | null; https_url: string | null; mdns_url: string | null; addresses: string[]; error: string | null; ca_fingerprint: string | null };
+type Lan = { enabled: boolean; http_url: string | null; https_url: string | null; mdns_url: string | null; mdns_https_url: string | null; addresses: string[]; error: string | null; ca_fingerprint: string | null };
 type Net = { status: Lan; interfaces: { name: string; ip: string }[]; qr_svg: string | null; os: string };
+
+/** `http://name.local/` with the port only when it isn't the standard one (as the server writes them). */
+const siteUrl = (scheme: "http" | "https", host: string, port: number) => `${scheme}://${host}${port === (scheme === "http" ? 80 : 443) ? "" : `:${port}`}/`;
+
+function Address({ url, big }: { url: string; big?: boolean }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <code className={cx("min-w-0 break-all rounded bg-panel-2 px-2 py-1", big && "text-[17px] font-semibold")}>{url}</code>
+      <Button size="sm" variant="ghost" aria-label="Copy" onClick={() => navigator.clipboard?.writeText(url)}><Copy className="size-4" /></Button>
+    </div>
+  );
+}
 
 export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
   const toast = useToast();
   const { draft: a, setDraft, save, busy } = useDraft((x) => x.app, "/api/settings/app");
   const net = useQuery({ queryKey: ["network"], queryFn: () => get<Net>("/api/network"), refetchInterval: 15_000 });
+  const [allowing, setAllowing] = useState(false);
   if (!a || !net.data) return net.error ? <ErrorBox error={net.error} /> : <Spinner />;
   const s = a.server;
   const setS = (p: Partial<Server>) => setDraft({ ...a, server: { ...s, ...p } });
   const st = net.data.status;
-  const best = st.https_url ?? st.http_url;
-  const firewall = async () => {
+  const name = st.mdns_url ?? st.http_url ?? st.https_url;
+  const secure = st.mdns_https_url ?? st.https_url;
+  const fallbacks = [st.http_url, st.https_url].filter((u): u is string => !!u && u !== name && u !== secure);
+  const allow = async () => {
+    setAllowing(true);
     try {
       await post("/api/network/firewall");
-      toast("Firewall opened for the app's ports");
+      toast("Phones can connect");
+      net.refetch();
     } catch (e) {
       toast(errText(e), "danger");
+    } finally {
+      setAllowing(false);
     }
   };
   return (
@@ -209,37 +228,57 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
       />
       <Check label="Start the network server when the app starts" checked={a.auto_server} onChange={(v) => setDraft({ ...a, auto_server: v })} />
       {s.lan_enabled && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <TextInput label="Name on the network" value={s.hostname} onChange={(v) => setS({ hostname: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} hint={`Phones can try http://${s.hostname}.local:${s.port}`} />
-          <TextInput label="Port" inputMode="numeric" value={String(s.port)} onChange={(v) => setS({ port: num(v) })} />
-          <TextInput label="Secure (https) port" inputMode="numeric" value={String(s.https_port)} onChange={(v) => setS({ https_port: num(v) })} />
-          <Select label="Network card" value={s.bind_address} onChange={(v) => setS({ bind_address: v })} options={[["", "All"], ...net.data.interfaces.map((i) => [i.ip, `${i.name} (${i.ip})`] as [string, string])]} />
-          <div className="sm:col-span-2">
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <TextInput label="Name on the network" value={s.hostname} onChange={(v) => setS({ hostname: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} hint={`Phones open ${siteUrl("http", `${s.hostname}.local`, s.port)}`} />
+            <Select label="Network card" value={s.bind_address} onChange={(v) => setS({ bind_address: v })} options={[["", "All"], ...net.data.interfaces.map((i) => [i.ip, `${i.name} (${i.ip})`] as [string, string])]} />
+          </div>
+          <div>
             <Check label="Also serve https (needed for live camera scanning on phones)" checked={s.https} onChange={(v) => setS({ https: v })} />
             <Check label="Announce the name on the network (mDNS)" checked={s.mdns} onChange={(v) => setS({ mdns: v })} />
           </div>
-        </div>
+          <details className="text-[13px]">
+            <summary className="cursor-pointer font-medium text-text-2">Advanced: ports</summary>
+            <div className="mt-2 grid max-w-md gap-3 sm:grid-cols-2">
+              <TextInput label="Port" inputMode="numeric" value={String(s.port)} onChange={(v) => setS({ port: num(v) })} hint="80 = no number in the address." />
+              <TextInput label="Secure (https) port" inputMode="numeric" value={String(s.https_port)} onChange={(v) => setS({ https_port: num(v) })} hint="Standard: 443." />
+            </div>
+          </details>
+        </>
       )}
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" busy={busy} onClick={async () => (await save()) && (net.refetch(), onSaved?.())}>Save and apply</Button>
+        {s.lan_enabled && net.data.os === "linux" && isLocal() && (
+          <Button busy={allowing} onClick={allow}><ShieldCheck className="size-4" /> Allow phones to connect</Button>
+        )}
       </div>
+      {s.lan_enabled && net.data.os === "linux" && isLocal() && (
+        <p className="-mt-2 text-[12px] text-text-3">Once per computer (the installed app does it for you): lets the app use the standard web ports and lets phones through the firewall. Asks for the administrator password.</p>
+      )}
       {st.error && <Notice tone="danger">{st.error}</Notice>}
-      {st.enabled && best && (
-        <div className="grid gap-4 rounded-xl border border-border p-4 sm:grid-cols-[180px_1fr]">
-          {net.data.qr_svg && <div className="rounded-lg bg-white p-2" aria-label="QR code for phones" dangerouslySetInnerHTML={{ __html: net.data.qr_svg }} />}
-          <div className="flex flex-col gap-2">
+      {st.enabled && name && (
+        <div className="grid gap-4 rounded-xl border border-border p-4 sm:grid-cols-[200px_minmax(0,1fr)]">
+          {net.data.qr_svg && <div className="self-start rounded-lg bg-white p-2 [&>svg]:block [&>svg]:h-auto [&>svg]:w-full" aria-label="QR code for phones" dangerouslySetInnerHTML={{ __html: net.data.qr_svg }} />}
+          <div className="flex min-w-0 flex-col gap-2">
             <p className="font-semibold">On a phone connected to the dealership Wi-Fi, scan the code or open:</p>
-            {[st.https_url, st.http_url, st.mdns_url].filter(Boolean).map((u) => (
-              <div key={u} className="flex items-center gap-2">
-                <code className="rounded bg-panel-2 px-2 py-1">{u}</code>
-                <Button size="sm" variant="ghost" aria-label="Copy" onClick={() => navigator.clipboard?.writeText(u!)}><Copy className="size-4" /></Button>
-              </div>
-            ))}
+            <Address url={name} big />
+            {secure && secure !== name && (
+              <>
+                <p className="text-[13px] text-text-2">Secure address, for scanning VINs with the live camera:</p>
+                <Address url={secure} />
+              </>
+            )}
+            {fallbacks.length > 0 && (
+              <>
+                <p className="text-[13px] text-text-2">If the name doesn't open on a phone, use this computer's address:</p>
+                {fallbacks.map((u) => <Address key={u} url={u} />)}
+              </>
+            )}
             {st.https_url && (
               <details className="text-[13px]">
-                <summary className="cursor-pointer font-medium">Phones show a certificate warning on the https address</summary>
+                <summary className="cursor-pointer font-medium">Phones show a certificate warning on the secure address</summary>
                 <ol className="mt-2 ml-5 list-decimal space-y-1 text-text-2">
-                  <li>On the phone, open <code>{st.http_url}/ca.cer</code> to download this computer's certificate.</li>
+                  <li>On the phone, open <code className="break-all">{(st.http_url ?? name) + "ca.cer"}</code> to download this computer's certificate.</li>
                   <li><strong>iPhone:</strong> Settings → General → VPN &amp; Device Management → install the profile, then Settings → General → About → Certificate Trust Settings → turn it on.</li>
                   <li><strong>Android:</strong> Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate.</li>
                   <li>Check the fingerprint matches: <code className="break-all">{st.ca_fingerprint}</code></li>
@@ -248,7 +287,6 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
             )}
             <div className="flex flex-wrap gap-2">
               <a href="/ca.cer" className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-strong px-2.5 text-[13px] hover:bg-hover"><Download className="size-3.5" /> Certificate</a>
-              {net.data.os === "linux" && isLocal() && <Button size="sm" onClick={firewall}><ShieldCheck className="size-3.5" /> Open the firewall ports</Button>}
             </div>
             {net.data.os === "windows" && <p className="text-[12px] text-text-3">The first time, Windows asks whether to allow the app on networks. Choose <strong>Private networks</strong>.</p>}
           </div>
@@ -282,6 +320,12 @@ export function WebsiteSection({ onSaved }: { onSaved?: () => void }) {
 }
 
 // ---------------------------------------------------------------- Google
+
+const Ext = ({ href, children }: { href: string; children: ReactNode }) => (
+  <a className="font-medium text-accent-ink underline" target="_blank" rel="noreferrer" href={href}>
+    {children} <ExternalLink className="inline size-3" />
+  </a>
+);
 
 type GoogleS = {
   connected: boolean;
@@ -345,18 +389,42 @@ export function GoogleSection() {
         ) : !local ? (
           <Notice>Do this step on the dealership computer.</Notice>
         ) : (
-          <div className="flex flex-col gap-2">
-            <ol className="ml-5 list-decimal space-y-1 text-[13px] text-text-2">
-              <li>Open <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href="https://console.cloud.google.com/projectcreate">Google Cloud Console <ExternalLink className="inline size-3" /></a> and create a project (any name).</li>
-              <li>Turn on the <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href="https://console.cloud.google.com/apis/library/drive.googleapis.com">Drive API</a> and the <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href="https://console.cloud.google.com/apis/library/sheets.googleapis.com">Sheets API</a>.</li>
-              <li>Under <strong>Google Auth Platform → Branding</strong>, fill in the app name and your email. Audience: <strong>Internal</strong> for Google Workspace, otherwise <strong>External</strong> — then press <strong>Publish app</strong> (in “Testing” Google signs you out every 7 days).</li>
-              <li>Under <strong>Clients</strong>, create an OAuth client of type <strong>Desktop app</strong> and download its JSON.</li>
-              <li>Paste the JSON below. See docs/GOOGLE_SETUP.md for pictures.</li>
+          <div className="flex flex-col gap-3">
+            <p className="text-text-2">Once, on this computer, about five minutes. Sign in to Google Cloud with the dealership's Google account; each link opens the right page.</p>
+            <ol className="ml-5 list-decimal space-y-2 text-[13px]">
+              <li><Ext href="https://console.cloud.google.com/projectcreate">Create a project</Ext>: name it “Surratt Inventory” and press <strong>Create</strong>.</li>
+              <li><Ext href="https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com,sheets.googleapis.com">Turn on Google Drive and Google Sheets</Ext>: pick the project, then <strong>Next</strong> → <strong>Enable</strong>.</li>
+              <li><Ext href="https://console.cloud.google.com/auth/overview">Set up sign-in</Ext>: <strong>Get started</strong>, app name “Surratt Inventory”, your email, Audience <strong>External</strong> (<strong>Internal</strong> if the dealership uses Google Workspace), contact email, agree, <strong>Create</strong>. Don't add a logo.</li>
+              <li>
+                <Ext href="https://console.cloud.google.com/auth/audience">Audience</Ext> → <strong>Publish app</strong> → <strong>Confirm</strong>. Without this Google blocks sign-in with “has not completed the Google verification process”. The app only asks for files it makes itself, so Google doesn't need to review it.
+              </li>
+              <li><Ext href="https://console.cloud.google.com/auth/clients/create">Create a client</Ext>: Application type <strong>Desktop app</strong> → <strong>Create</strong> → <strong>Download JSON</strong>.</li>
+              <li>Choose that downloaded file here:</li>
             </ol>
-            <TextArea label="Client JSON" value={json} onChange={setJson} rows={4} />
             <div>
-              <Button variant="primary" busy={busy === "client"} disabled={!json.trim()} onClick={() => run("client", () => post("/api/google/client", { json }), "Saved")}>Save client</Button>
+              <label className={cx("inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3.5 font-medium text-accent-fg hover:brightness-110", busy === "client" && "pointer-events-none opacity-50")}>
+                <Upload className="size-4" /> Choose the downloaded file
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) run("client", async () => post("/api/google/client", { json: await f.text() }), "Google client saved. Now sign in.");
+                  }}
+                />
+              </label>
             </div>
+            <details className="text-[13px]">
+              <summary className="cursor-pointer text-text-2">Or paste the file's contents</summary>
+              <div className="mt-2 flex flex-col gap-2">
+                <TextArea label="Client JSON" value={json} onChange={setJson} rows={4} />
+                <div>
+                  <Button variant="primary" busy={busy === "client"} disabled={!json.trim()} onClick={() => run("client", () => post("/api/google/client", { json }), "Saved")}>Save client</Button>
+                </div>
+              </div>
+            </details>
           </div>
         ),
       )}
@@ -375,7 +443,7 @@ export function GoogleSection() {
           <Notice>Sign in on the dealership computer.</Notice>
         ) : (
           <div className="flex flex-col gap-2">
-            <p className="text-text-2">Your browser opens Google's sign-in page. The app can only see files it creates itself.</p>
+            <p className="text-text-2">Your browser opens Google's sign-in page. Afterwards the app makes its Google Drive folder and the website sheet by itself. It can only see files it makes.</p>
             <div>
               <Button
                 variant="primary"
@@ -392,6 +460,14 @@ export function GoogleSection() {
                 <KeyRound className="size-4" /> Sign in with Google
               </Button>
             </div>
+            {d.client && (
+              <details className="text-[13px]">
+                <summary className="cursor-pointer text-text-2">Google says “Access blocked: … has not completed the Google verification process”</summary>
+                <p className="mt-2 text-text-2">
+                  The sign-in app is still in Testing. In Google Cloud, open <Ext href="https://console.cloud.google.com/auth/audience">Audience</Ext> for the same project, press <strong>Publish app</strong> → <strong>Confirm</strong>, then sign in again. (Adding the account under <strong>Test users</strong> also works, but Google then signs the app out every 7 days.)
+                </p>
+              </details>
+            )}
           </div>
         ),
       )}
@@ -400,7 +476,7 @@ export function GoogleSection() {
         "Drive folders",
         !!s.root_folder_id,
         <div className="flex flex-wrap items-center gap-2">
-          {s.root_folder_id ? <span>Folder “{s.root_folder_name}” with Vehicles, Backups and Archive inside.</span> : <span className="text-text-2">Creates a folder for photos, documents and backups.</span>}
+          {s.root_folder_id ? <span>Folder “{s.root_folder_name}” with Vehicles, Backups and Archive inside.</span> : <span className="text-text-2">Made for you when you sign in: a folder for photos, documents and backups.</span>}
           <Button size="sm" disabled={!d.connected} busy={busy === "folders"} onClick={() => run("folders", () => post("/api/google/folders", {}), "Folders ready")}>{s.root_folder_id ? "Check folders" : "Create folders"}</Button>
           <Button size="sm" variant="ghost" disabled={!s.root_folder_id} busy={busy === "test-drive"} onClick={() => test("drive")}>Test</Button>
           {result.drive && <Badge tone={result.drive.ok ? "green" : "red"}>{result.drive.message}</Badge>}
@@ -416,7 +492,7 @@ export function GoogleSection() {
               <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://docs.google.com/spreadsheets/d/${s.spreadsheet_id}/edit`}>{s.spreadsheet_name || "Inventory sheet"} <ExternalLink className="inline size-3" /></a>, tab “{s.sheet_title}”. Point the PitStop / BOLT ON collection at this sheet.
             </p>
           ) : (
-            <p className="text-text-2">Creates a new sheet with the website's columns. You then point the website's collection at it (see docs/BOLT_ON.md).</p>
+            <p className="text-text-2">Made for you when you sign in, with the website's columns. You then point the website's collection at it (see docs/BOLT_ON.md).</p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             {!s.spreadsheet_id && <Button size="sm" disabled={!d.connected} busy={busy === "sheet"} onClick={() => run("sheet", () => post("/api/google/sheet", {}), "Sheet created")}><FileSpreadsheet className="size-3.5" /> Create sheet</Button>}

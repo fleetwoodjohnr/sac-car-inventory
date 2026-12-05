@@ -109,9 +109,9 @@ impl Default for Server {
         Server {
             lan_enabled: false,
             hostname: "sac-car-inventory".into(),
-            port: 8080,
+            port: 80,
             https: true,
-            https_port: 8443,
+            https_port: 443,
             bind_address: String::new(),
             mdns: true,
             extra_hosts: vec![],

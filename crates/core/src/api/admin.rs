@@ -357,21 +357,66 @@ struct Callback {
 async fn google_callback(State(core): S, _l: Local, Query(q): Query<Callback>) -> Html<String> {
     let (title, body) = match crate::google::finish(&core, &q.state, q.code.as_deref(), q.error.as_deref()).await {
         Ok(email) => {
-            let _ = core.tx(|c| {
-                audit::record(c, &Actor::system(), "google.connect", None, &format!("Connected Google account {email}"), None, None)
-            });
-            core.emit("google", None);
             core.host.show();
-            (
-                "Google connected",
-                format!("Signed in as {}. You can close this tab and return to the Inventory Manager.", html_escape(&email)),
-            )
+            let who = format!("Signed in as {}.", html_escape(&email));
+            match provision(&core).await {
+                Ok(g) => (
+                    "Google connected",
+                    format!(
+                        "{who} Photos and documents go in the Google Drive folder “{}”, and the website reads the sheet <a href=\"https://docs.google.com/spreadsheets/d/{}/edit\">{}</a>. You can close this tab and return to the Inventory Manager.",
+                        html_escape(&g.root_folder_name),
+                        html_escape(&g.spreadsheet_id),
+                        html_escape(&g.spreadsheet_name),
+                    ),
+                ),
+                Err(e) => {
+                    let msg = e.to_string();
+                    let _ = core.tx(|c| {
+                        let mut g = settings::google(c)?;
+                        g.last_error = msg.clone();
+                        settings::save_google(c, &g)
+                    });
+                    core.emit("google", None);
+                    (
+                        "Google connected, setup not finished",
+                        format!(
+                            "{who} The Drive folders or the website sheet couldn't be made yet: {}<br><br>Fix that, then in the Inventory Manager open Settings → Google and press <strong>Create folders</strong> or <strong>Create sheet</strong>.",
+                            html_escape(&msg)
+                        ),
+                    )
+                }
+            }
         }
         Err(e) => ("Google sign-in didn't finish", html_escape(&e.to_string())),
     };
     Html(format!(
-        "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font-family:system-ui;max-width:32rem;margin:4rem auto;line-height:1.5\"><h1 style=\"color:#790f16\">{title}</h1><p>{body}</p></body>"
+        "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font-family:system-ui;max-width:36rem;margin:4rem auto;line-height:1.5\"><h1 style=\"color:#790f16\">{title}</h1><p>{body}</p></body>"
     ))
+}
+
+/// Right after signing in, make whatever is still missing (the Drive folders, then the website
+/// sheet), so a new install needs no more clicks. A reconnect finds both and changes nothing.
+pub(super) async fn provision(core: &Arc<Core>) -> AppResult<settings::Google> {
+    if core.read(settings::google)?.root_folder_id.is_empty() {
+        crate::drive_sync::setup_folders(core, crate::drive_sync::ROOT_NAME, None).await?;
+    }
+    if core.read(settings::google)?.spreadsheet_id.is_empty() {
+        let g = crate::publish::create_inventory_sheet(core, crate::publish::SHEET_NAME).await?;
+        core.tx(|c| {
+            audit::record(
+                c,
+                &Actor::system(),
+                "google.sheet_create",
+                None,
+                &format!("Created the inventory sheet “{}”", g.spreadsheet_name),
+                None,
+                None,
+            )
+        })?;
+    }
+    core.sync_wake.notify_one();
+    core.emit("google", None);
+    core.read(settings::google)
 }
 
 fn html_escape(s: &str) -> String {
@@ -412,7 +457,7 @@ struct SheetIn {
 
 async fn google_sheet(State(core): S, me: Me, Json(b): Json<SheetIn>) -> J {
     me.require("settings.manage")?;
-    let name = if b.name.trim().is_empty() { "Surratt Auto Inventory (website)".to_string() } else { b.name.trim().to_string() };
+    let name = if b.name.trim().is_empty() { crate::publish::SHEET_NAME.to_string() } else { b.name.trim().to_string() };
     let g = crate::publish::create_inventory_sheet(&core, &name).await?;
     core.tx(|c| audit::record(c, &me.actor(), "google.sheet_create", None, &format!("Created the inventory sheet “{name}”"), None, None))?;
     Ok(Json(json!(g)))
@@ -480,7 +525,8 @@ async fn template_csv(_me: Me) -> Response {
 
 async fn network(State(core): S, _me: Me) -> J {
     let lan = core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let best = lan.https_url.clone().or(lan.http_url.clone());
+    // The name, so phones never see a port number or a certificate warning; else the address.
+    let best = lan.mdns_url.clone().or(lan.http_url.clone()).or(lan.https_url.clone());
     let qr = best.as_deref().map(crate::net::qr_svg).transpose()?;
     Ok(Json(json!({"status": lan, "interfaces": crate::net::interfaces(), "qr_svg": qr, "os": std::env::consts::OS})))
 }
@@ -491,7 +537,9 @@ async fn network_restart(State(core): S, me: Me) -> J {
     Ok(Json(json!(core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone())))
 }
 
-/// Open the network ports in Fedora's firewall (asks for the administrator password).
+/// Fedora: let the app serve the standard ports and let phones through the firewall (ports and
+/// mDNS). Asks for the administrator password, then restarts the network server so the address
+/// needs no port number. The RPM does the same when it's installed.
 async fn firewall(State(core): S, me: Me, _l: Local) -> J {
     me.require("settings.manage")?;
     if !cfg!(target_os = "linux") {
@@ -500,35 +548,38 @@ async fn firewall(State(core): S, me: Me, _l: Local) -> J {
         ));
     }
     let s = core.read(settings::app)?.server;
-    let mut args = vec!["firewall-cmd".to_string()];
-    for p in [s.port, s.https_port] {
-        args.push(format!("--add-port={p}/tcp"));
+    let (http, https) = (s.port.to_string(), s.https_port.to_string());
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("pkexec")
+            .args(["env", &format!("SAC_HTTP_PORT={http}"), &format!("SAC_HTTPS_PORT={https}"), "sh", "-c", ALLOW_PHONES])
+            .output()
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+    .map_err(|e| AppError::msg(format!("Couldn't ask for the administrator password (pkexec): {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::msg(match out.status.code() {
+            Some(126 | 127) => "Nothing was changed: the administrator password wasn't given.".to_string(),
+            _ => format!("Not everything could be changed: {}", if err.is_empty() { "unknown error" } else { &err }),
+        }));
     }
-    let run = |extra: Option<&str>| {
-        let mut a = args.clone();
-        if let Some(x) = extra {
-            a.push(x.into());
-        }
-        std::process::Command::new("pkexec").args(&a).output()
-    };
-    let now = run(None).map_err(|e| AppError::msg(format!("Couldn't run firewall-cmd: {e}")))?;
-    if !now.status.success() {
-        return Err(AppError::msg(format!("The firewall wasn't changed: {}", String::from_utf8_lossy(&now.stderr).trim())));
-    }
-    let _ = run(Some("--permanent"));
     core.tx(|c| {
         audit::record(
             c,
             &me.actor(),
             "network.firewall",
             None,
-            &format!("Opened ports {} and {} in the firewall", s.port, s.https_port),
+            &format!("Allowed phones to connect (ports {} and {}, mDNS)", s.port, s.https_port),
             None,
             None,
         )
     })?;
-    Ok(Json(json!({"ok": true})))
+    super::lan().restart(core.clone()).await;
+    Ok(Json(json!(core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone())))
 }
+
+const ALLOW_PHONES: &str = include_str!("../../linux/allow-phones.sh");
 
 /// The local certificate authority, for phones to trust (public information).
 async fn ca_cert(State(core): S) -> AppResult<Response> {

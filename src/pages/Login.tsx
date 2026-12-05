@@ -27,12 +27,11 @@ export default function Login() {
   return (
     <div className="flex min-h-full items-center justify-center bg-side p-4">
       <form onSubmit={submit} className="w-full max-w-sm rounded-2xl bg-panel p-6 shadow-2xl">
-        <div className="mb-5 flex items-center gap-3">
-          <img src="/icon.svg" alt="" className="size-11" />
-          <div>
-            <h1 className="text-lg font-semibold">Surratt Auto</h1>
-            <p className="text-text-2">Inventory Manager</p>
+        <div className="mb-5 flex flex-col items-center gap-2">
+          <div className="rounded-xl bg-white px-4 py-3">
+            <img src="/brand/surratt-logo-primary.png" alt="Surratt Auto Center" className="h-20" />
           </div>
+          <h1 className="text-lg font-semibold">Inventory Manager</h1>
         </div>
         <div className="flex flex-col gap-3">
           <TextInput label="Username" value={username} onChange={setUsername} autoComplete="username" autoCapitalize="none" required autoFocus />

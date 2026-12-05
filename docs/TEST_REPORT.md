@@ -1,20 +1,20 @@
 # Test report
 
-Last run: 2026-12-03, locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
 (CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
 
 | Suite | Result | Covers |
 | --- | --- | --- |
-| `cargo test -p sac-core` | 71 passed | below |
+| `cargo test -p sac-core` | 74 passed | below |
 | `npm test` (vitest) | 6 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting |
 | `node --test scripts/release-manifest.test.mjs` | 3 passed | signature verification (tampered bytes, wrong version, bad key), all four packages required, URL/name normalization, release notes |
 | `npm run e2e` (Playwright, Linux) | passed | real server + real UI, below |
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (71 tests)
+### Backend (74 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
@@ -29,7 +29,11 @@ Last run: 2026-12-03, locally on Fedora 45 (x86_64), Rust stable, Node 24. The G
   listing jobs can't be cancelled. (Jobs are database rows, so they outlast a restart; there is no
   separate restart test.)
 - **Google**: PKCE sign-in and refresh against a fake Google; only "Desktop app" client files
-  accepted; account email read from the ID token.
+  accepted; account email read from the ID token; the first sign-in makes the Drive folders and
+  the website sheet (header row = the dealership's columns) and a second sign-in makes nothing
+  new; a Drive/Sheets API that isn't turned on is reported as such.
+- **Network**: addresses leave out the standard ports; the 0.2.0 migration moves only the old
+  8080/8443 defaults to 80/443.
 - **HTTP**: rate-limit give-up, no retry on 4xx, offline reported as offline, plain http refused
   to remote hosts.
 - **VIN**: check digit; NHTSA decoding against recorded answers (only returned values proposed,
@@ -51,7 +55,18 @@ Against a throwaway server, in Chromium: first-run wizard (administrator, dealer
 Google, website), add a vehicle by hand, make and download a Buyer's Guide (contents checked by
 text), upload a photo, import the template CSV with "update existing", open every page, mark the
 vehicle sold, create an employee, sign in as that employee on a phone-sized screen and confirm no
-cost figures are shown. Fails on any browser console or page error.
+cost figures are shown. Fails on any browser console or page error. Secrets are kept in memory
+(`SAC_SECRET_STORE=memory`), never in the real keyring.
+
+### Phones and `.local` (manual, 0.2.0)
+
+In an unprivileged network namespace (no firewall, so it may use port 80): with the network
+server on and default settings, the app served `http://…/` and `https://…/` with no port, an
+mDNS query for `sac-car-inventory.local` (sent the way a phone sends it) was answered with the
+server's address, and `GET http://sac-car-inventory.local/api/setup` answered 200. On the
+development PC itself (port 80 not yet allowed, 8080 taken by another copy) the page showed the
+fallback error; on spare ports the QR code and addresses were checked in screenshots (desktop
+dark mode and phone width). Not tested: a real phone on the dealership Wi-Fi.
 
 ## Packages
 

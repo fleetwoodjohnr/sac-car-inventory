@@ -25,6 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The website sheet the app makes when Google is first connected.
+pub const SHEET_NAME: &str = "Surratt Auto Inventory (website)";
+
 pub const TEMPLATE_CSV: &str = include_str!("../../../templates/inventory-template.csv");
 
 /// (field, label). Everything that may ever be published. Nothing private is listed.

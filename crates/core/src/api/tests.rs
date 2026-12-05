@@ -326,3 +326,96 @@ async fn large_imports_and_backup_restores_are_accepted() {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(std::fs::read(photo_dir.join("big.jpg")).unwrap(), big);
 }
+
+/// Signing in makes the Drive folders and the website sheet; signing in again makes nothing new.
+#[tokio::test]
+async fn first_sign_in_makes_folders_and_sheet() {
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, Request as WReq, ResponseTemplate};
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = Core::memory(dir.path().to_path_buf()).unwrap();
+    core.endpoints.point_at(&server.uri());
+    let core = Arc::new(core);
+    crate::google::test_sign_in(&core);
+    let names = [
+        ("root", crate::drive_sync::ROOT_NAME),
+        ("veh", "Vehicles"),
+        ("bak", "Backups"),
+        ("arc", "Archived Vehicles"),
+        ("sheet", crate::publish::SHEET_NAME),
+    ];
+    Mock::given(method("POST"))
+        .and(path("/drive/v3/files"))
+        .respond_with(move |r: &WReq| {
+            let name = serde_json::from_slice::<Value>(&r.body).unwrap()["name"].as_str().unwrap().to_string();
+            ResponseTemplate::new(200).set_body_json(json!({"id": names.iter().find(|(_, n)| *n == name).unwrap().0}))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/drive/v3/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/drive/v3/files/off"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"error": {"code": 403, "message": "Google Drive API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=1 then retry."}})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/drive/v3/files/[a-z]+$"))
+        .respond_with(move |r: &WReq| {
+            let id = r.url.path().rsplit('/').next().unwrap().to_string();
+            let (_, name) = names.iter().find(|(i, _)| *i == id).unwrap();
+            let mime = if id == "sheet" { crate::google::SHEET_MIME } else { crate::google::FOLDER_MIME };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": id, "name": name, "mimeType": mime, "capabilities": {"canAddChildren": true}}))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sheets/v4/spreadsheets/sheet"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sheets": [{"properties": {"sheetId": 0, "title": "Inventory"}}]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sheets/v4/spreadsheets/sheet:batchUpdate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+
+    let g = admin::provision(&core).await.unwrap();
+    assert_eq!((g.root_folder_id.as_str(), g.vehicles_folder_id.as_str(), g.spreadsheet_id.as_str()), ("root", "veh", "sheet"));
+    assert_eq!((g.spreadsheet_name.as_str(), g.sheet_title.as_str()), (crate::publish::SHEET_NAME, "Inventory"));
+    let posts = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/drive/v3/files")
+            .count()
+    };
+    assert_eq!(posts().await, 5, "root, three subfolders, the sheet");
+    // The header row is the dealership's sheet columns.
+    let reqs = server.received_requests().await.unwrap();
+    let batch = reqs.iter().find(|r| r.url.path().ends_with(":batchUpdate")).unwrap();
+    let body: Value = serde_json::from_slice(&batch.body).unwrap();
+    let headers: Vec<&str> = body["requests"][1]["updateCells"]["rows"][0]["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["userEnteredValue"]["stringValue"].as_str().unwrap())
+        .collect();
+    assert_eq!(&headers[..3], ["PageSlug", "VIN", "Year"]);
+    assert!(headers.contains(&"ImagePreview"));
+
+    admin::provision(&core).await.unwrap();
+    assert_eq!(posts().await, 5, "a reconnect makes nothing new");
+
+    // An API that isn't turned on says what to do.
+    let e = crate::google::file_meta(&core, "off").await.unwrap_err().to_string();
+    assert!(e.contains("Turn this API on") && e.contains("console.developers.google.com"), "{e}");
+}

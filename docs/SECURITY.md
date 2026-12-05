@@ -22,6 +22,13 @@
   devices on private networks only (or the networks set in the configuration), and only requests
   addressed to this computer's IP, `localhost`, or its `.local` name — other host names are
   refused, which stops DNS-rebinding attacks from web pages.
+- It serves the standard ports (80, 443) so the address needs no port number. On Fedora that
+  takes one system setting, made by the RPM or by **Allow phones to connect**:
+  `net.ipv4.ip_unprivileged_port_start = 80`, which lets any program on that computer use ports
+  80–1023, not only this app. On a computer used only for the inventory that's a small trade; to
+  avoid it, set the ports back to 8080/8443 under Settings → Phones & network → Advanced and
+  delete `/etc/sysctl.d/60-sac-inventory.conf`. The firewall opens 80/tcp, 443/tcp and 5353/udp
+  (mDNS).
 - Everyone signs in. Passwords are hashed with argon2id; sessions are random tokens kept only as a
   SHA-256 hash, in an HttpOnly, SameSite=Strict cookie (Secure over https). Sessions expire after
   12 hours idle or 30 days with "keep me signed in", and can be ended from Settings → Users.

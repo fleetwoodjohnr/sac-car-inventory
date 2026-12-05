@@ -3,7 +3,7 @@
   "productName": "Surratt Auto Inventory Manager",
   "mainBinaryName": "sac-inventory",
   "identifier": "com.surrattauto.inventory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "build": {
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
@@ -48,7 +48,9 @@
         "depends": [
           "webkit2gtk4.1",
           "libappindicator-gtk3"
-        ]
+        ],
+        "postInstallScript": "../crates/core/linux/allow-phones.sh",
+        "postRemoveScript": "../crates/core/linux/rpm-postremove.sh"
       }
     }
   },

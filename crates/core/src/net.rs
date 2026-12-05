@@ -12,6 +12,7 @@ pub struct LanStatus {
     pub http_url: Option<String>,
     pub https_url: Option<String>,
     pub mdns_url: Option<String>,
+    pub mdns_https_url: Option<String>,
     pub addresses: Vec<String>,
     pub error: Option<String>,
     pub ca_fingerprint: Option<String>,
@@ -39,6 +40,15 @@ pub fn interfaces() -> Vec<Iface> {
         )
     });
     out
+}
+
+/// `scheme://host/`, leaving out the port when it's the scheme's default (80 / 443), so phones
+/// can open plain `http://sac-car-inventory.local/`.
+pub fn url(scheme: &str, host: &str, port: u16) -> String {
+    match (scheme, port) {
+        ("http", 80) | ("https", 443) => format!("{scheme}://{host}/"),
+        _ => format!("{scheme}://{host}:{port}/"),
+    }
 }
 
 pub fn is_private(ip: &IpAddr) -> bool {
@@ -224,6 +234,14 @@ mod tests {
     }
 
     #[test]
+    fn urls_leave_out_default_ports() {
+        assert_eq!(url("http", "sac-car-inventory.local", 80), "http://sac-car-inventory.local/");
+        assert_eq!(url("https", "10.0.0.5", 443), "https://10.0.0.5/");
+        assert_eq!(url("http", "10.0.0.5", 8080), "http://10.0.0.5:8080/");
+        assert_eq!(url("https", "x.local", 80), "https://x.local:80/");
+    }
+
+    #[test]
     fn certificates_keep_the_ca() {
         let dir = tempfile::tempdir().unwrap();
         let a = certificates(dir.path(), "sac-car-inventory", &["192.168.1.20".into()]).unwrap();
@@ -231,6 +249,6 @@ mod tests {
         assert_eq!(a.ca_pem, b.ca_pem, "phones trust the CA once; new addresses get new server certificates");
         assert_ne!(a.cert_pem, b.cert_pem);
         assert!(ca_der(dir.path()).unwrap().len() > 300);
-        assert!(qr_svg("http://192.168.1.20:8080/").unwrap().contains("<svg"));
+        assert!(qr_svg("http://sac-car-inventory.local/").unwrap().contains("<svg"));
     }
 }

@@ -10,7 +10,7 @@ React app (`src`) that the desktop window and phones both use.
 | Area | Delivered |
 | --- | --- |
 | Data | SQLite (23 tables, one migration, STRICT, UUIDv7 ids, money as decimal text), integrity check, refuses newer databases, backup before migrating |
-| Server | axum on 127.0.0.1 for the window; optional LAN server (HTTP 8080, HTTPS 8443 with a local CA), mDNS `sac-car-inventory.local`, QR code, IP fallback; one guard for host names, client networks, cross-site requests, CSRF and security headers; live updates over SSE |
+| Server | axum on 127.0.0.1 for the window; optional LAN server (HTTP 80, HTTPS 443 with a local CA; 8080/8443 if the standard ports aren't available), mDNS `http://sac-car-inventory.local` with no port, QR code, IP fallback; one guard for host names, client networks, cross-site requests, CSRF and security headers; live updates over SSE |
 | Accounts | argon2id passwords, revocable hashed sessions, 4 roles plus per-user exceptions, rate-limited sign-in, first administrator only on this computer |
 | Inventory | Add (VIN decode or by hand), edit with conflict detection, statuses, price/status history, duplicate VIN/stock checks, archive / soft delete / restore / permanent erase (guarded), bulk actions, table and card views, filters, sort, paging, CSV/Excel export, CSV/Excel import with mapping and preview |
 | VIN | Check digit, NHTSA vPIC decoding with retries, every lookup and raw answer kept, cache and offline answers, hand-edited values never overwritten, compare, batch, raw JSON/CSV export, save to Drive; barcode reading in the phone browser (BarcodeDetector) or from a photo on the server (rxing + bundled OCR models) |

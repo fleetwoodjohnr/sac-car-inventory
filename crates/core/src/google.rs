@@ -301,6 +301,12 @@ pub async fn call(core: &Core, method: reqwest::Method, url: &str, body: Body<'_
             let j = r.json();
             let m = j["error"]["message"].as_str().unwrap_or("").to_string();
             return Err(match r.status {
+                // The Drive or Sheets API isn't turned on in the Cloud project the client belongs to.
+                403 if m.contains("has not been used") || m.contains("is disabled") || j.to_string().contains("SERVICE_DISABLED") => {
+                    AppError::provider(format!(
+                        "Turn this API on for your Google Cloud project, wait a minute, then try again. Google says: {m}"
+                    ))
+                }
                 403 if m.contains("insufficient") || m.contains("scope") => {
                     AppError::provider("Google says the app doesn't have permission for that. Reconnect Google and allow Drive access.")
                 }

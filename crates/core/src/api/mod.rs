@@ -255,6 +255,42 @@ fn tls_config(t: &crate::net::Tls) -> AppResult<axum_server::tls_rustls::RustlsC
     Ok(axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg)))
 }
 
+#[cfg(target_os = "linux")]
+const PORT_FIX: &str = "To drop the port number, press “Allow phones to connect” in Settings → Phones & network on this computer (it asks for the administrator password once).";
+#[cfg(not(target_os = "linux"))]
+const PORT_FIX: &str = "Another program on this computer (often IIS or another web server) is using the standard port. Stop it, then press Save and apply in Settings → Phones & network.";
+
+/// Bind `port`. When the standard port isn't available (Fedora keeps ports below 1024 for
+/// administrators until “Allow phones to connect” is pressed; on Windows another web server may
+/// hold it), use the old 8080 / 8443 instead so phones still connect.
+fn bind_port(bind: IpAddr, port: u16, errors: &mut Vec<String>, fell_back: &mut bool) -> Option<(std::net::TcpListener, u16)> {
+    let e = match std::net::TcpListener::bind((bind, port)) {
+        Ok(l) => return Some((l, port)),
+        Err(e) => e,
+    };
+    let alt = match port {
+        80 => 8080,
+        443 => 8443,
+        _ => {
+            errors.push(format!("Port {port} is in use or not allowed ({e}). Choose another port in Settings → Phones & network."));
+            return None;
+        }
+    };
+    match std::net::TcpListener::bind((bind, alt)) {
+        Ok(l) => {
+            errors.push(format!("Port {port} isn't available ({e}), so for now the address needs :{alt}."));
+            *fell_back = true;
+            Some((l, alt))
+        }
+        Err(e2) => {
+            errors.push(format!(
+                "Ports {port} and {alt} are in use or not allowed ({e}; {e2}). Choose another port in Settings → Phones & network."
+            ));
+            None
+        }
+    }
+}
+
 /// Start (or restart) serving the network, per settings. Errors are also kept in
 /// `core.lan` for the Local Network page.
 pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
@@ -272,34 +308,36 @@ pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
         if s.bind_address.is_empty() { IpAddr::from([0, 0, 0, 0]) } else { s.bind_address.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])) };
     let mut handles = vec![];
     let mut errors = vec![];
+    let mut fell_back = false;
     let first = ips.first().cloned().unwrap_or_else(|| "127.0.0.1".into());
+    let host = format!("{}.local", s.hostname);
     // Plain HTTP.
-    match std::net::TcpListener::bind((bind, s.port)) {
-        Ok(l) => {
-            let _ = l.set_nonblocking(true);
-            let h = axum_server::Handle::new();
-            let svc = router(core.clone(), false).into_make_service_with_connect_info::<SocketAddr>();
-            match axum_server::from_tcp(l) {
-                Ok(server) => {
-                    let server = server.handle(h.clone());
-                    tokio::spawn(async move {
-                        if let Err(e) = server.serve(svc).await {
-                            tracing::error!("network server stopped: {e}");
-                        }
-                    });
-                    handles.push(h);
-                    status.http_url = Some(format!("http://{first}:{}/", s.port));
-                }
-                Err(e) => errors.push(format!("Port {}: {e}", s.port)),
+    let mut http_port = None;
+    if let Some((l, port)) = bind_port(bind, s.port, &mut errors, &mut fell_back) {
+        let _ = l.set_nonblocking(true);
+        let h = axum_server::Handle::new();
+        let svc = router(core.clone(), false).into_make_service_with_connect_info::<SocketAddr>();
+        match axum_server::from_tcp(l) {
+            Ok(server) => {
+                let server = server.handle(h.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = server.serve(svc).await {
+                        tracing::error!("network server stopped: {e}");
+                    }
+                });
+                handles.push(h);
+                status.http_url = Some(crate::net::url("http", &first, port));
+                http_port = Some(port);
             }
+            Err(e) => errors.push(format!("Port {port}: {e}")),
         }
-        Err(e) => errors.push(format!("Port {} is in use or not allowed ({e}). Choose another port in Settings → Local Network.", s.port)),
     }
     // HTTPS (needed by phones for live camera scanning and installing the app).
+    let mut https_port = None;
     if s.https {
         match crate::net::certificates(&core.paths.tls(), &s.hostname, &ips).and_then(|t| Ok((tls_config(&t)?, t.ca_fingerprint))) {
-            Ok((cfg, fp)) => match std::net::TcpListener::bind((bind, s.https_port)) {
-                Ok(l) => {
+            Ok((cfg, fp)) => {
+                if let Some((l, port)) = bind_port(bind, s.https_port, &mut errors, &mut fell_back) {
                     let _ = l.set_nonblocking(true);
                     let h = axum_server::Handle::new();
                     let svc = router(core.clone(), true).into_make_service_with_connect_info::<SocketAddr>();
@@ -312,30 +350,33 @@ pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
                                 }
                             });
                             handles.push(h);
-                            status.https_url = Some(format!("https://{first}:{}/", s.https_port));
+                            status.https_url = Some(crate::net::url("https", &first, port));
                             status.ca_fingerprint = Some(fp);
+                            https_port = Some(port);
                         }
-                        Err(e) => errors.push(format!("HTTPS port {}: {e}", s.https_port)),
+                        Err(e) => errors.push(format!("HTTPS port {port}: {e}")),
                     }
                 }
-                Err(e) => errors.push(format!("HTTPS port {} is in use or not allowed ({e}).", s.https_port)),
-            },
+            }
             Err(e) => errors.push(e.to_string()),
         }
     }
-    let mdns = if s.mdns && !handles.is_empty() {
-        match crate::net::advertise(&s.hostname, &ips, s.port) {
+    if fell_back {
+        errors.push(PORT_FIX.into());
+    }
+    let mdns = match (s.mdns, http_port.or(https_port)) {
+        (true, Some(port)) => match crate::net::advertise(&s.hostname, &ips, port) {
             Ok(d) => {
-                status.mdns_url = Some(format!("http://{}.local:{}/", s.hostname, s.port));
+                status.mdns_url = http_port.map(|p| crate::net::url("http", &host, p));
+                status.mdns_https_url = https_port.map(|p| crate::net::url("https", &host, p));
                 Some(d)
             }
             Err(e) => {
                 errors.push(format!("Network name (mDNS) unavailable: {e}. Use the address instead."));
                 None
             }
-        }
-    } else {
-        None
+        },
+        _ => None,
     };
     if !errors.is_empty() {
         status.error = Some(errors.join(" "));
