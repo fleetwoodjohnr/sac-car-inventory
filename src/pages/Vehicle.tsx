@@ -161,7 +161,7 @@ function AddVehicle({ session }: { session: Session }) {
           </div>
         )}
         <div className="mt-4 border-t border-border pt-3">
-          <Button variant="ghost" onClick={() => create(false)} busy={busy === "create"}>
+          <Button variant="ghost" className="h-auto! py-2 text-left whitespace-normal!" onClick={() => create(false)} busy={busy === "create"}>
             No VIN or a pre-1981 vehicle? Add without decoding
           </Button>
         </div>

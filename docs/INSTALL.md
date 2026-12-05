@@ -20,8 +20,8 @@ installs itself are signed with the app's own update key and are checked before 
 ## First run
 
 The first window asks you to create the administrator account (only possible on this computer),
-then walks through dealership details, phones, Google and the website. Everything except the
-administrator can be skipped and done later in Settings.
+then walks through dealership details, phones and Google. Everything except the administrator can
+be skipped and done later in Settings (the website options are in Settings → Website).
 
 ## Phones and tablets
 

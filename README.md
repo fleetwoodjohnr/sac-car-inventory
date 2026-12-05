@@ -9,6 +9,52 @@ Google Drive, so the website keeps working when the computer is off.
 The local database is the source of truth. Google is a copy for the website; everything waits in
 a queue and retries when the internet or Google is unavailable.
 
+![Dashboard](docs/screenshots/dashboard.png)
+
+| | |
+| --- | --- |
+| ![Inventory list](docs/screenshots/inventory.png) | ![A vehicle](docs/screenshots/vehicle.png) |
+| **Inventory**: search, filter, export to CSV or Excel. | **A vehicle**: photos, details, price, website listing, Buyer's Guide. |
+| ![First-run setup](docs/screenshots/setup.png) | ![Google setup](docs/screenshots/settings-google.png) |
+| **First run**: create the administrator, then dealership, phones and Google. | **Google**: a link for every step; signing in makes the Drive folder and website sheet. |
+
+<img src="docs/screenshots/phone-add-vehicle.png" alt="Adding a vehicle on a phone" width="300" align="right">
+
+**On a phone** on the dealership Wi-Fi, open `http://sac-car-inventory.local` (or scan the QR
+code in Settings → Phones & network), sign in, and add a vehicle by scanning or typing its VIN.
+
+<br clear="right">
+
+## Install
+
+1. Download the file for your computer from the
+   [latest release](https://github.com/fleetwoodjohnr/sac-car-inventory/releases/latest):
+
+   | Computer | File |
+   | --- | --- |
+   | Windows 10/11 | `…_x64-setup.exe` (for everyone on the PC: `…_x64_en-US.msi`) |
+   | Fedora | `…x86_64.rpm` |
+   | Other Linux | `…amd64.AppImage` |
+
+2. Install it:
+   - **Windows:** run the `setup.exe`. Windows says "Windows protected your PC" because the
+     installer isn't code-signed: choose **More info → Run anyway**.
+   - **Fedora:** `sudo dnf install ./linux-x86_64-Surratt.Auto.Inventory.Manager-*.x86_64.rpm`,
+     then open **Surratt Auto Inventory Manager** from Activities.
+   - **Other Linux:** `chmod +x` the AppImage, then run it.
+3. Follow the setup screens on the dealership computer: create the administrator account, enter
+   the dealership details, turn on phones, and sign in to Google. Everything after the
+   administrator can be skipped and finished later in Settings.
+4. Add employees in Settings → Users, and have them open the address shown in Settings → Phones &
+   network on their phones.
+
+Updates install from inside the app (Settings → Updates) and keep all data. To start over, use
+Settings → Application → **Erase everything…**; uninstalling on Windows also deletes the data
+unless you untick the box. More in [docs/INSTALL.md](docs/INSTALL.md): firewall, where the data
+is, moving to a new computer, uninstalling.
+
+## Documentation
+
 | Read | For |
 | --- | --- |
 | [docs/INSTALL.md](docs/INSTALL.md) | Installing, phones, firewall, moving to a new PC |
@@ -29,7 +75,7 @@ Needs Rust (stable), Node 24, and on Linux the WebKitGTK 4.1 development package
 ```sh
 npm ci
 npm run build                 # the web app (also fetches the OCR models once)
-cargo test --workspace        # 74 backend tests
+cargo test --workspace        # 75 backend tests
 npm test                      # UI logic tests
 npm run e2e                   # walks through the real UI (needs: npx playwright install chromium)
 npx tauri dev                 # the desktop app

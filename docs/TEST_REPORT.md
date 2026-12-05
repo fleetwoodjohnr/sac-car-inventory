@@ -14,7 +14,7 @@ Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (74 tests)
+### Backend (75 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
@@ -46,7 +46,8 @@ Last run: 2026-12-04 (0.2.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
 - **Vehicles, photos, import/export, backup, database, audit, logging**: CRUD with revisions,
   duplicate VIN/stock detection, status and price history; photo re-encode strips metadata,
   rotate/crop from the original; CSV/XLSX import preview and commit, formula-injection-safe
-  export; backup → restore round trip with photos, damaged backups refused; migrations from
+  export; backup → restore round trip with photos, damaged backups refused; "Erase everything"
+  empties the database, photos and Google sign-in but keeps the logs; migrations from
   empty, newer databases refused; secrets redacted from logs.
 
 ### End-to-end walk (`e2e/run.mjs`)
