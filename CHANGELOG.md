@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.1] - 2026-12-04
 
 - Links that open a new tab (the Google Cloud steps in setup, the website sheet, a vehicle's
   listing) now open in the browser; in the desktop window they did nothing.
@@ -12,6 +12,7 @@
   folder no longer picks up an earlier install's Google sign-in from the keyring.
 - Every password field has a show/hide button.
 - Setup no longer has a Website step; those optional settings stay in Settings → Website.
+- Phones: the "No VIN or a pre-1981 vehicle?" button on Add vehicle no longer runs off the card.
 
 ## [0.2.0] - 2026-12-04
 
