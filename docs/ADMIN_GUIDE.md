@@ -32,15 +32,28 @@ also lists every signed-in device, with a Sign out button.
   to Google as soon as it's saved"): its Drive folder and photos, its website row if it's listed,
   and the **All inventory** tab.
 - **All inventory** is a second tab in the website spreadsheet, rewritten by the app after
-  changes: every vehicle that isn't deleted (drafts, sold and archived ones too), with stock
-  number, VIN, year, make, model, trim, status, published, price, mileage, colors, body, photo
-  count, days in stock, dates and a link to its Drive folder. Costs and notes are never written
-  there. Don't edit it by hand: the next change overwrites it. If the spreadsheet is shared
+  changes: every vehicle that isn't deleted (drafts, sold and archived ones too), with everything
+  the app knows about it: the vehicle details, website status, descriptions and features, photo
+  count and photo links, dates, its web page and Drive folder, NHTSA's recall count, recall
+  campaign numbers and overall safety rating, then one **NHTSA …** column for every value the
+  VIN decode returned. Costs, sold price, profit and notes are never written there. Don't edit it by hand: the next change overwrites it. If the spreadsheet is shared
   "anyone with the link" for the website, this tab is readable the same way.
 - **Full sync** (Settings → Application, daily at 3:00 AM by default) sends everything again,
   in case something was changed in Google by hand. Rows that are already right aren't rewritten,
   so "Verified live" stays. If the computer is off at that time, it runs when the app next starts.
   With "Send each change…" turned off, the full sync is the only time changes are sent.
+
+## Recalls and safety ratings
+
+Each vehicle page has a **Recalls and safety ratings (NHTSA)** card: NHTSA's crash-test stars
+for each version of the year, make and model, and every recall for it (campaign number, date,
+part, summary, risk and remedy; "Do not drive" and "Park outside" recalls are marked). The app
+looks them up by itself when a vehicle is added or decoded, when its year, make or model change,
+and again weekly; **Check again** looks now. Recalls are listed per model, not per VIN: whether
+this car's were repaired needs its VIN at nhtsa.gov/recalls.
+
+Vehicle folders in Google Drive are named stock number, year, make and model
+(`SA1001 2019 Nissan Sentra`) and are renamed when those change.
 
 ## Buyer's Guides
 
@@ -64,6 +77,14 @@ changed form is stored as *pending* and is used only after an administrator appr
   or Off. A backup is also made before every restore and every update.
 - Backups → Back up now / Download. Restore only on the dealership computer: type RESTORE to
   confirm. The data from before the restore is kept beside it.
+- **Moving to another computer** (or setting one up with your data): Backups → Download on the
+  old one; on the new one install the app, finish setup, then Backups → **Restore from a file…**.
+  Everything is replaced: vehicles, photos, documents, users and their passwords, settings and
+  history. Then load the Google client file and sign in to Google (sign-ins aren't in backups).
+  With the same Google account it carries on with the same Drive folder and sheet; with a
+  different account it makes its own and uploads everything there. A restored copy is a copy,
+  not a live link: two computers writing the same sheet overwrite each other's rows, so other
+  staff should use the main computer from their phone or browser (Settings → Phones & network).
 - Each backup holds the database, photos, documents and a checksum list; a damaged backup is
   refused before anything is replaced.
 

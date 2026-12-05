@@ -102,6 +102,8 @@ pub fn data_root(platform_dir: &Path) -> PathBuf {
 #[derive(Clone, Debug)]
 pub struct Endpoints {
     pub vpic: String,
+    /// NHTSA recalls and safety ratings.
+    pub nhtsa: String,
     pub google_auth: String,
     pub google_token: String,
     pub google_revoke: String,
@@ -118,6 +120,7 @@ impl Default for Endpoints {
     fn default() -> Self {
         Endpoints {
             vpic: "https://vpic.nhtsa.dot.gov/api/vehicles".into(),
+            nhtsa: "https://api.nhtsa.gov".into(),
             google_auth: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             google_token: "https://oauth2.googleapis.com/token".into(),
             google_revoke: "https://oauth2.googleapis.com/revoke".into(),
@@ -144,6 +147,7 @@ impl Endpoints {
         let b = base.trim_end_matches('/');
         *self = Endpoints {
             vpic: format!("{b}/vpic"),
+            nhtsa: format!("{b}/nhtsa"),
             google_auth: format!("{b}/oauth/auth"),
             google_token: format!("{b}/oauth/token"),
             google_revoke: format!("{b}/oauth/revoke"),

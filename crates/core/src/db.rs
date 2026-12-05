@@ -5,7 +5,11 @@ use rusqlite::{Connection, OptionalExtension};
 use rust_decimal::Decimal;
 use std::path::Path;
 
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_default_ports.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_default_ports.sql"),
+    include_str!("../migrations/0003_photos_nhtsa.sql"),
+];
 
 pub fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
@@ -46,6 +50,10 @@ pub fn migrate(conn: &mut Connection, before_migrate: impl FnOnce(&Connection, i
         }
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        if v == 3 && current > 0 {
+            // Bring the inventory already in use up to date too (not only new setups).
+            crate::sync::upgrade_0_3_1(&tx)?;
+        }
         tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)", rusqlite::params![v, now()])?;
         tx.pragma_update(None, "user_version", v)?;
         tx.commit()?;

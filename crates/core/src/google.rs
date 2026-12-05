@@ -47,6 +47,8 @@ fn not_connected() -> AppError {
 pub struct State {
     token: Mutex<Option<(String, Instant)>>,
     pending: Mutex<Option<Pending>>,
+    /// One folder-and-sheet setup at a time, so two can never make two trees.
+    pub provisioning: tokio::sync::Mutex<()>,
 }
 
 struct Pending {
@@ -317,7 +319,13 @@ pub async fn call(core: &Core, method: reqwest::Method, url: &str, body: Body<'_
                 403 if m.contains("insufficient") || m.contains("scope") => {
                     AppError::provider("Google says the app doesn't have permission for that. Reconnect Google and allow Drive access.")
                 }
-                403 | 404 => AppError::provider(format!(
+                // NotFound, not a provider error: the file is gone (or this Google account can't
+                // see it), as opposed to a rate limit or an outage.
+                404 => AppError::NotFound(format!(
+                    "Google couldn't find that file or the app can't open it ({}). Files must be created by this app.",
+                    if m.is_empty() { r.status.to_string() } else { m }
+                )),
+                403 => AppError::provider(format!(
                     "Google couldn't find that file or the app can't open it ({}). Files must be created by this app.",
                     if m.is_empty() { r.status.to_string() } else { m }
                 )),
@@ -350,15 +358,36 @@ pub async fn create_folder(core: &Core, name: &str, parent: Option<&str>) -> App
     r.json()["id"].as_str().map(String::from).ok_or_else(|| AppError::provider("Google Drive didn't return the new folder."))
 }
 
-/// Find a child folder by name (only folders this app created are visible).
-pub async fn find_folder(core: &Core, name: &str, parent: &str) -> AppResult<Option<String>> {
-    let query = format!("name = '{}' and '{}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false", q(name), q(parent));
+/// Find a file by name and type, in `parent` or anywhere, newest first (only files this app
+/// created are visible).
+pub async fn find_file(core: &Core, name: &str, mime: &str, parent: Option<&str>) -> AppResult<Option<String>> {
+    let mut query = format!("name = '{}' and mimeType = '{}' and trashed = false", q(name), q(mime));
+    if let Some(p) = parent {
+        query.push_str(&format!(" and '{}' in parents", q(p)));
+    }
     let url = reqwest::Url::parse_with_params(
         &format!("{}/files", core.endpoints.drive),
-        &[("q", query.as_str()), ("fields", "files(id,name)"), ("pageSize", "10")],
+        &[("q", query.as_str()), ("fields", "files(id,name)"), ("pageSize", "10"), ("orderBy", "createdTime desc")],
     )
     .map_err(|e| AppError::Other(e.to_string()))?;
     Ok(get_json(core, url.as_str()).await?["files"][0]["id"].as_str().map(String::from))
+}
+
+pub async fn find_folder(core: &Core, name: &str, parent: &str) -> AppResult<Option<String>> {
+    find_file(core, name, FOLDER_MIME, Some(parent)).await
+}
+
+/// The file exists, isn't trashed, and this sign-in can open it. Only "not found" counts as
+/// gone; outages and rate limits are errors, so nothing is made twice because of them.
+pub async fn usable(core: &Core, id: &str) -> AppResult<bool> {
+    if id.is_empty() {
+        return Ok(false);
+    }
+    match file_meta(core, id).await {
+        Ok(m) => Ok(m["trashed"] != true),
+        Err(AppError::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 pub async fn ensure_folder(core: &Core, name: &str, parent: &str) -> AppResult<String> {
@@ -519,7 +548,7 @@ pub async fn create_sheet(core: &Core, name: &str, folder: &str, tab: &str, head
     let info = sheet_info(core, &id).await?;
     let first = info.first().ok_or_else(|| AppError::provider("The new spreadsheet has no sheet."))?;
     let rename = json!({"requests": [
-        {"updateSheetProperties": {"properties": {"sheetId": first.0, "title": tab, "gridProperties": {"frozenRowCount": 1}}, "fields": "title,gridProperties.frozenRowCount"}},
+        {"updateSheetProperties": {"properties": {"sheetId": first.0, "title": tab, "gridProperties": {"frozenRowCount": 1, "columnCount": headers.len().max(1)}}, "fields": "title,gridProperties.frozenRowCount,gridProperties.columnCount"}},
         {"updateCells": {"start": {"sheetId": first.0, "rowIndex": 0, "columnIndex": 0}, "rows": [{"values": headers.iter().map(|h| json!({"userEnteredValue": {"stringValue": h}, "userEnteredFormat": {"textFormat": {"bold": true}}})).collect::<Vec<_>>()}], "fields": "userEnteredValue,userEnteredFormat.textFormat.bold"}}
     ]});
     batch_update(core, &id, &rename).await?;

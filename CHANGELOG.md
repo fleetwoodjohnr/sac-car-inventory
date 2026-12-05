@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.1] - 2026-12-05
+
+- **Updating from 0.3.0 updates the inventory you already have**, on the first start, with no
+  clicks (a backup is made first): every vehicle's Drive folder is renamed, its VIN decode is read
+  again from NHTSA's saved answer, its recalls and safety ratings are looked up, listed vehicles'
+  website rows are sent again (with up to 20 photos), and the All inventory tab is rebuilt. Watch
+  it finish in Synchronization.
+- **20 photos** in the website sheet: Photo7…Photo20 come after ImagePreview, so the website's 26
+  columns don't move; an existing sheet gets them added on its next sync. The website shows them
+  once its PitStop widget is set up for those columns.
+- **All inventory tab has everything**: every vehicle detail, website status, descriptions and
+  features, photo links, dates, web page and Drive folder, NHTSA recalls and safety rating, and
+  one column for every value NHTSA's VIN decode returned. Still never costs, sold price, profit
+  or notes. The VIN decode now keeps every value NHTSA sends (NCSA codes, make/model IDs too).
+- **NHTSA recalls and safety ratings** on every vehicle page: crash-test stars for each version
+  and every recall for the year, make and model (summary, risk, remedy; "Do not drive" recalls
+  marked), looked up automatically and weekly, with **Check again**.
+- **One Drive folder and one sheet.** Setting the app up again (Erase everything, a reinstall, a
+  restore on another computer) reuses the "Surratt Auto Inventory" folder and website sheet it
+  made before instead of making another copy, and **Check folders** no longer makes a new tree.
+  A Drive hiccup no longer makes a second folder for a vehicle. Folders the app already made
+  twice stay: open the one in use from Settings → Google and delete the others in Drive.
+- After **Erase everything**, the old sheet rows and vehicle folders are kept and the sheet is used
+  again when you reconnect; delete old rows and folders in Google if those cars are gone.
+- **Vehicle folders are named `SA1001 2019 Nissan Sentra`** (stock number, year, make, model),
+  and are renamed when a VIN decode fills in the year, make or model.
+- A backup restored on a computer signed in to a different Google account makes its own Drive
+  folder and sheet instead of failing.
+
 ## [0.3.0] - 2026-12-05
 
 - **Saving a vehicle syncs it.** Every change already went to Google straight away; now the

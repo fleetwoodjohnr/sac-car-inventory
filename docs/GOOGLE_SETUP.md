@@ -42,10 +42,16 @@ Settings → Google (or the setup wizard):
      columns (the same as [templates/inventory-template.csv](../templates/inventory-template.csv);
      see [BOLT_ON.md](BOLT_ON.md)). The first sync adds a second tab, "All inventory", listing every
      vehicle for staff (no costs or notes).
-   Signing in again later doesn't make second copies.
+   Signing in again later doesn't make second copies, and neither does setting the app up again
+   (Erase everything, a reinstall, a restore on another computer): it finds the folder and sheet
+   it made before and uses them. Google lets the app see only files made through the **same
+   Google Cloud project's** sign-in client, so keep using the same client file; a client from a
+   different project can't see the old folder and makes a new one. After an Erase, the old sheet
+   rows and vehicle folders are still there: delete them in Google if those cars are gone.
 3. **Test** (Drive folders, sheet) writes and reads without changing any vehicle row. **Create
-   folders** / **Create sheet** are there in case step 2 couldn't finish (for example, an API
-   wasn't turned on yet).
+   folders** / **Check folders** / **Create sheet** are there in case step 2 couldn't finish (for
+   example, an API wasn't turned on yet); they too reuse what exists. The folder name in Settings
+   → Google opens the folder the app uses.
 4. **Preview next sync** shows exactly what would be written, before anything is.
 
 Both steps 1 and 2 only work on the dealership computer itself (the sign-in answer comes back to

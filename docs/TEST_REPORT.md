@@ -1,20 +1,20 @@
 # Test report
 
-Last run: 2026-12-05 (0.3.0), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+Last run: 2026-12-05 (0.3.1), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
 (CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
 
 | Suite | Result | Covers |
 | --- | --- | --- |
-| `cargo test -p sac-core` | 85 passed | below |
+| `cargo test -p sac-core` | 90 passed (+1 live NHTSA check, run by hand) | below |
 | `npm test` (vitest) | 7 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting, matching import photos to vehicles |
 | `node --test scripts/release-manifest.test.mjs` | 3 passed | signature verification (tampered bytes, wrong version, bad key), all four packages required, URL/name normalization, release notes |
 | `npm run e2e` (Playwright, Linux) | passed | real server + real UI, below |
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (85 tests)
+### Backend (90 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
@@ -30,8 +30,26 @@ Last run: 2026-12-05 (0.3.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
   "Awaiting website refresh" / "Unpublished"; a row that already matches isn't rewritten and
   stays "Verified live"; header matching; preview.
 - **All inventory tab**: against a fake Sheets API, the tab is added once (after the website
-  tab), lists every vehicle including drafts, never touches the website tab, and never sends a
-  cost or note.
+  tab), lists every vehicle including drafts with every NHTSA decode value as its own column
+  (main values first) plus recall count, campaigns and safety rating, never touches the website
+  tab, and never sends a cost or note.
+- **20 photos**: the template keeps the website's 26 columns in place and adds Photo7…Photo20
+  after them; a sheet made by 0.3.0 gets the 14 columns appended on its first sync and photo 7
+  lands in Photo7; a new sheet is made 40 columns wide.
+- **Updating from 0.3.0** (a version-2 database with a decoded, listed vehicle that has a Drive
+  folder and a saved column mapping): the migration re-reads the decode from NHTSA's stored
+  answer (adding the values 0.3.0 left out), maps Photo7…Photo20, and queues the folder rename,
+  the recall lookup, the website row and the All inventory tab, all due at once; specifications
+  someone had checked stay checked; a new database queues nothing. Also checked by hand against a
+  copy of a real 0.3.0 data folder (4 vehicles, 2 with checked specifications): integrity ok, 24
+  NHTSA values added, both stay checked, 13 jobs queued, a pre-update backup made.
+- **NHTSA recalls and ratings**: against recorded answers, recalls and every rated version are
+  stored whole; an unknown model (NHTSA answers 400 with an empty list) is no recalls; models
+  NHTSA rates by body ("F-150" → "F-150 SUPER CREW") are found; no year/make/model means no
+  lookup. The ignored `live_nhtsa` test ran against api.nhtsa.gov (2019 Sentra: 2 recalls, 4★;
+  2003 Accord: 24 recalls; 2018 F-150: 19 recalls, 6 rated versions).
+- **Drive folders**: vehicle folders are named `SA1001 2019 Nissan Sentra` (stock number alone
+  without a year/make/model).
 - **Sync queue**: jobs coalesce to one per vehicle, retry with growing capped waits, and website
   listing jobs can't be cancelled; the scheduled full sync queues the tab and is remembered.
   Schedules (every few hours, daily, weekly) come due at the right time, catch up after the
@@ -39,8 +57,11 @@ Last run: 2026-12-05 (0.3.0), locally on Fedora 45 (x86_64), Rust stable, Node 2
   separate restart test.)
 - **Google**: PKCE sign-in and refresh against a fake Google; only "Desktop app" client files
   accepted; account email read from the ID token; the first sign-in makes the Drive folders and
-  the website sheet (header row = the dealership's columns) and a second sign-in makes nothing
-  new; a Drive/Sheets API that isn't turned on is reported as such.
+  the website sheet (header row = the dealership's columns) and a second sign-in, "Check
+  folders", or a fresh database (Erase, reinstall) reuses them instead of making another tree;
+  checking the same tree doesn't reset vehicles' Drive folders; a restored copy whose folder and
+  sheet this Google account can't see (404) makes its own; only a 404 counts as gone, an outage
+  is an error; a Drive/Sheets API that isn't turned on is reported as such.
 - **Network**: addresses leave out the standard ports; the 0.2.0 migration moves only the old
   8080/8443 defaults to 80/443.
 - **HTTP**: rate-limit give-up, no retry on 4xx, offline reported as offline, plain http refused
@@ -69,7 +90,8 @@ Against a throwaway server, in Chromium: first-run wizard (administrator, dealer
 Google, website), add a vehicle by hand, make and download a Buyer's Guide (contents checked by
 text), upload a photo, import from Inventory → Import a zip holding the template CSV and a
 photo named after the VIN (unzipped in the browser), turn that photo before importing and check
-it was saved turned, turn it back with Rotate left on the vehicle, open every page, mark the
+it was saved turned, turn it back with Rotate left on the vehicle, see the NHTSA recalls card,
+open every page, mark the
 vehicle sold, create an employee, sign in as that employee on a phone-sized screen and confirm no
 cost figures are shown. Fails on any browser console or page error. Secrets are kept in memory
 (`SAC_SECRET_STORE=memory`), never in the real keyring.
@@ -117,4 +139,6 @@ refused to publish without the two Windows packages.
 - Phones need the app's certificate trusted for https and live camera scanning; without it they
   read VINs from photos.
 - "Verified live" is a person's confirmation unless the website has per-vehicle pages.
-- Only the first 6 photos reach the website unless a `Gallery` column is added and mapped.
+- The sheet carries 20 photos (MainPhoto, Photo2…Photo20); the website shows Photo7 and up only
+  once its widget is set up for those columns.
+- Recalls come per year, make and model (NHTSA has no public per-VIN recall service).

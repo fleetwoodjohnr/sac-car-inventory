@@ -393,6 +393,7 @@ function Editor({ id, session }: { id: string; session: Session }) {
             <BuyersGuidePanel vehicleId={id} canGenerate={can(session, "documents.generate") && !v.deleted_at} />
           </Card>
           <Specs d={d} id={id} canEdit={edit} onChanged={refresh} />
+          <Safety d={d} id={id} canEdit={edit} onChanged={refresh} />
         </div>
 
         <div className="flex flex-col gap-4">
@@ -532,6 +533,119 @@ function WebsiteLink() {
       Open the website inventory page <ExternalLink className="size-3.5" />
     </a>
   ) : null;
+}
+
+/** NHTSA writes recall dates day first ("27/06/2019"). */
+function nhtsaDay(s?: string) {
+  const m = s?.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  return m ? new Date(+m[3], +m[2] - 1, +m[1]).toLocaleDateString() : (s ?? "");
+}
+
+/** NHTSA recalls and crash-test ratings for the vehicle's year, make and model. */
+function Safety({ d, id, canEdit, onChanged }: { d: Detail; id: string; canEdit: boolean; onChanged: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const n = d.nhtsa;
+  const v = d.vehicle;
+  if (!n && !(v.year && v.make && v.model)) return null;
+  const lookUp = async () => {
+    setBusy(true);
+    try {
+      const r = await post<{ message: string }>(`/api/vehicles/${id}/nhtsa`);
+      toast(r.message);
+      onChanged();
+    } catch (e) {
+      toast(errText(e), "danger");
+    } finally {
+      setBusy(false);
+    }
+  };
+  // Older cars (before 2011) have driver-side scores but no overall ones.
+  const stars = (...s: (string | undefined)[]) => {
+    const n = s.find((x) => x && /^\d$/.test(x));
+    return n ? `${n} ★` : "Not rated";
+  };
+  return (
+    <Card
+      title="Recalls and safety ratings (NHTSA)"
+      actions={
+        canEdit && (
+          <Button size="sm" busy={busy} onClick={lookUp}>
+            <RefreshCw className="size-3.5" /> {n ? "Check again" : "Look up"}
+          </Button>
+        )
+      }
+    >
+      {!n ? (
+        <p className="text-text-2">Not looked up yet. The app does this by itself when it's online.</p>
+      ) : (
+        <div className="flex flex-col gap-3 text-[13px]">
+          {n.ratings.length === 0 ? (
+            <p className="text-text-2">NHTSA has no crash-test ratings for this year, make and model.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="text-left text-text-3">
+                    <th className="pr-2 font-normal">Version</th>
+                    <th className="pr-2 font-normal">Overall</th>
+                    <th className="pr-2 font-normal">Front</th>
+                    <th className="pr-2 font-normal">Side</th>
+                    <th className="font-normal">Rollover</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {n.ratings.map((r) => (
+                    <tr key={r.VehicleId} className="border-t border-border">
+                      <td className="py-1 pr-2">{r.VehicleDescription}</td>
+                      <td className="pr-2 font-medium">{stars(r.OverallRating)}</td>
+                      <td className="pr-2">{stars(r.OverallFrontCrashRating, r.FrontCrashDriversideRating)}</td>
+                      <td className="pr-2">{stars(r.OverallSideCrashRating, r.SideCrashDriversideRating)}</td>
+                      <td>{stars(r.RolloverRating, r.RolloverRating2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="font-medium">
+            {n.recalls.length === 0 ? "No recalls for this year, make and model." : `${n.recalls.length} recall${n.recalls.length === 1 ? "" : "s"} for this year, make and model`}
+          </p>
+          {n.recalls.map((r) => (
+            <details key={r.NHTSACampaignNumber} className="rounded-md border border-border p-2">
+              <summary className="cursor-pointer">
+                <strong>{r.NHTSACampaignNumber}</strong> · {nhtsaDay(r.ReportReceivedDate)} · {r.Component}{" "}
+                {(r.parkIt || r.parkOutSide) && <Badge tone="red">{r.parkIt ? "Do not drive" : "Park outside"}</Badge>}
+              </summary>
+              {r.Summary && <p className="mt-1">{r.Summary}</p>}
+              {r.Consequence && (
+                <p className="mt-1">
+                  <span className="text-text-3">Risk: </span>
+                  {r.Consequence}
+                </p>
+              )}
+              {r.Remedy && (
+                <p className="mt-1">
+                  <span className="text-text-3">Remedy: </span>
+                  {r.Remedy}
+                </p>
+              )}
+            </details>
+          ))}
+          {n.recalls.length > 0 && (
+            <p className="text-text-3">
+              Whether this car's recalls were repaired depends on its VIN: check it at{" "}
+              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href="https://www.nhtsa.gov/recalls">
+                nhtsa.gov/recalls <ExternalLink className="inline size-3" />
+              </a>
+              .
+            </p>
+          )}
+          <p className="text-[12px] text-text-3">Checked {day(n.fetched_at)}.</p>
+        </div>
+      )}
+    </Card>
+  );
 }
 
 function Specs({ d, id, canEdit, onChanged }: { d: Detail; id: string; canEdit: boolean; onChanged: () => void }) {

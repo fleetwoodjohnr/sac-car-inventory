@@ -1,0 +1,41 @@
+{
+ "Count": 1,
+ "Message": "Results returned successfully",
+ "Results": [
+  {
+   "OverallRating": "4",
+   "OverallFrontCrashRating": "4",
+   "FrontCrashDriversideRating": "4",
+   "FrontCrashPassengersideRating": "4",
+   "FrontCrashPicture": "https://static.nhtsa.gov/crashTest/images/2019/v09079P080.jpg",
+   "FrontCrashVideo": "https://static.nhtsa.gov/crashTest/videos/2019/v09079C017.wmv",
+   "OverallSideCrashRating": "5",
+   "SideCrashDriversideRating": "5",
+   "SideCrashPassengersideRating": "5",
+   "SideCrashPicture": "https://static.nhtsa.gov/crashTest/images/2019/v08072P106.jpg",
+   "SideCrashVideo": "https://static.nhtsa.gov/crashTest/videos/2019/v08072C013.wmv",
+   "combinedSideBarrierAndPoleRating-Front": "5",
+   "combinedSideBarrierAndPoleRating-Rear": "5",
+   "sideBarrierRating-Overall": "5",
+   "RolloverRating": "4",
+   "RolloverRating2": "Not Rated",
+   "RolloverPossibility": 0.118,
+   "RolloverPossibility2": 0.0,
+   "dynamicTipResult": "No Tip",
+   "SidePoleCrashRating": "5",
+   "SidePolePicture": "https://static.nhtsa.gov/crashTest/images/2019/v08093P072.jpg",
+   "SidePoleVideo": "https://static.nhtsa.gov/crashTest/videos/2019/v08093C014.wmv",
+   "NHTSAElectronicStabilityControl": "Standard",
+   "NHTSAForwardCollisionWarning": "Optional",
+   "NHTSALaneDepartureWarning": "No",
+   "ComplaintsCount": 227,
+   "RecallsCount": 2,
+   "InvestigationCount": 0,
+   "ModelYear": 2019,
+   "Make": "NISSAN",
+   "Model": "SENTRA",
+   "VehicleDescription": "2019 Nissan Sentra 4 DR FWD",
+   "VehicleId": 13418
+  }
+ ]
+}

@@ -14,6 +14,7 @@ pub mod google;
 pub mod http;
 pub mod logging;
 pub mod net;
+pub mod nhtsa;
 pub mod photos;
 pub mod publish;
 pub mod scan;

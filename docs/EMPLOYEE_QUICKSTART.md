@@ -17,7 +17,7 @@ the dealership Wi-Fi, and sign in. On iPhone: Share → **Add to Home Screen** t
 
 - **Take photos** opens the camera; take several in a row. **Choose files** picks from the phone.
 - The first photo is the main one on the website. Use the arrows to reorder, the star to make one
-  the main photo, the crop button to straighten or crop. The website shows the first 6.
+  the main photo, the crop button to straighten or crop. The website sheet gets the first 20.
 - "Uploading" turns to "Online" once the photo is on Google Drive.
 
 ## Price, status, website

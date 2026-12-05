@@ -46,6 +46,7 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/vehicles/{id}/purge", post(purge))
         .route("/api/vehicles/{id}/overrides/{field}", axum::routing::delete(clear_override))
         .route("/api/vehicles/{id}/verify-specs", post(verify_specs))
+        .route("/api/vehicles/{id}/nhtsa", post(nhtsa_refresh))
         .route("/api/vehicles/{id}/description", post(describe))
         .route("/api/vehicles/{id}/confirm-live", post(confirm_live))
         .route("/api/vehicles/{id}/sync", post(sync_vehicle))
@@ -281,6 +282,16 @@ async fn verify_specs(State(core): S, me: Me, Path(id): Path<String>) -> J {
     core.tx(|c| vehicles::verify_specs(c, &me.actor(), &id))?;
     changed(&core, &id);
     Ok(Json(json!({"ok": true})))
+}
+
+/// Look up the recalls and safety ratings now (the Refresh button).
+async fn nhtsa_refresh(State(core): S, me: Me, Path(id): Path<String>) -> J {
+    me.require("vehicles.edit")?;
+    core.read(|c| vehicles::get(c, &id))?;
+    let message = match crate::nhtsa::refresh(&core, &id).await? {
+        crate::sync::Outcome::Done(m) | crate::sync::Outcome::Wait(_, m) => m,
+    };
+    Ok(Json(json!({"message": message, "nhtsa": core.read(|c| crate::nhtsa::stored(c, &id))?})))
 }
 
 async fn describe(State(core): S, me: Me, Path(id): Path<String>) -> J {

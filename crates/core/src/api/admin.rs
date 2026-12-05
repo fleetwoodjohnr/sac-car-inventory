@@ -44,8 +44,8 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/google/connect", post(google_connect))
         .route("/api/google/disconnect", post(google_disconnect))
         .route("/oauth/google/callback", get(google_callback))
-        .route("/api/google/folders", post(google_folders))
-        .route("/api/google/sheet", post(google_sheet))
+        .route("/api/google/folders", post(google_provision))
+        .route("/api/google/sheet", post(google_provision))
         .route("/api/google/sheet/select", post(google_select_sheet))
         .route("/api/google/mapping", get(get_mapping).put(put_mapping))
         .route("/api/google/preview", get(sheet_preview))
@@ -397,24 +397,27 @@ async fn google_callback(State(core): S, _l: Local, Query(q): Query<Callback>) -
     ))
 }
 
-/// Right after signing in, make whatever is still missing (the Drive folders, then the website
-/// sheet), so a new install needs no more clicks. A reconnect finds both and changes nothing.
+/// Right after signing in (and from the Create/Check buttons), make sure there is exactly one
+/// Drive folder tree and one website sheet: keep the ones in use, else reuse the ones this app
+/// made before (a fresh start, a reinstall, a restore on another computer), else create them.
 pub(super) async fn provision(core: &Arc<Core>) -> AppResult<settings::Google> {
-    if core.read(settings::google)?.root_folder_id.is_empty() {
-        crate::drive_sync::setup_folders(core, crate::drive_sync::ROOT_NAME, None).await?;
-    }
-    if core.read(settings::google)?.spreadsheet_id.is_empty() {
-        let g = crate::publish::create_inventory_sheet(core, crate::publish::SHEET_NAME).await?;
+    let _one = core.google.provisioning.lock().await;
+    let g = core.read(settings::google)?;
+    let root = if crate::google::usable(core, &g.root_folder_id).await? {
+        Some(g.root_folder_id)
+    } else {
+        crate::google::find_file(core, crate::drive_sync::ROOT_NAME, crate::google::FOLDER_MIME, None).await?
+    };
+    crate::drive_sync::setup_folders(core, crate::drive_sync::ROOT_NAME, root.as_deref()).await?;
+    let g = core.read(settings::google)?;
+    if !crate::google::usable(core, &g.spreadsheet_id).await? {
+        let found = crate::google::find_file(core, crate::publish::SHEET_NAME, crate::google::SHEET_MIME, Some(&g.root_folder_id)).await?;
+        let (g, what) = match found {
+            Some(id) => (crate::publish::select_sheet(core, &id, "Inventory").await?, "Using the existing inventory sheet"),
+            None => (crate::publish::create_inventory_sheet(core, crate::publish::SHEET_NAME).await?, "Created the inventory sheet"),
+        };
         core.tx(|c| {
-            audit::record(
-                c,
-                &Actor::system(),
-                "google.sheet_create",
-                None,
-                &format!("Created the inventory sheet “{}”", g.spreadsheet_name),
-                None,
-                None,
-            )
+            audit::record(c, &Actor::system(), "google.sheet_create", None, &format!("{what} “{}”", g.spreadsheet_name), None, None)
         })?;
     }
     core.sync_wake.notify_one();
@@ -433,37 +436,20 @@ async fn google_disconnect(State(core): S, me: Me) -> J {
     Ok(Json(json!({"ok": true})))
 }
 
-#[derive(Deserialize)]
-struct Folders {
-    #[serde(default)]
-    root_name: String,
-}
-
-async fn google_folders(State(core): S, me: Me, Json(b): Json<Folders>) -> J {
+/// "Create folders" / "Check folders" / "Create sheet": the same find-or-make as after sign-in.
+async fn google_provision(State(core): S, me: Me) -> J {
     me.require("settings.manage")?;
-    let name = if b.root_name.trim().is_empty() { crate::drive_sync::ROOT_NAME.to_string() } else { b.root_name.trim().to_string() };
-    let g = crate::drive_sync::setup_folders(&core, &name, None).await?;
-    core.tx(|c| audit::record(c, &me.actor(), "google.folders", None, &format!("Created the Drive folders under “{name}”"), None, None))?;
-    core.sync_wake.notify_one();
+    let g = provision(&core).await?;
+    core.tx(|c| audit::record(c, &me.actor(), "google.folders", None, "Checked the Drive folders and the website sheet", None, None))?;
     Ok(Json(json!(g)))
 }
 
 #[derive(Deserialize)]
 struct SheetIn {
     #[serde(default)]
-    name: String,
-    #[serde(default)]
     spreadsheet_id: String,
     #[serde(default)]
     tab: String,
-}
-
-async fn google_sheet(State(core): S, me: Me, Json(b): Json<SheetIn>) -> J {
-    me.require("settings.manage")?;
-    let name = if b.name.trim().is_empty() { crate::publish::SHEET_NAME.to_string() } else { b.name.trim().to_string() };
-    let g = crate::publish::create_inventory_sheet(&core, &name).await?;
-    core.tx(|c| audit::record(c, &me.actor(), "google.sheet_create", None, &format!("Created the inventory sheet “{name}”"), None, None))?;
-    Ok(Json(json!(g)))
 }
 
 async fn google_select_sheet(State(core): S, me: Me, Json(b): Json<SheetIn>) -> J {

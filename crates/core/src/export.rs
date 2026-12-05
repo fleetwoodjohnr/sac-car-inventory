@@ -179,7 +179,8 @@ pub const IMPORT_FIELDS: &[(&str, &[&str])] = &[
     ("description", &["description", "vehicledescription"]),
     ("features", &["features"]),
     ("status", &["status", "availability", "listingstatus"]),
-    ("photos", &["mainphoto", "photo1", "photo2", "photo3", "photo4", "photo5", "photo6", "gallery", "photos", "image", "imageurl"]),
+    // Photo1…Photo20 too (see `auto_map`).
+    ("photos", &["mainphoto", "gallery", "photos", "image", "imageurl"]),
 ];
 
 /// Read a CSV or Excel file into a header row and data rows.
@@ -215,6 +216,9 @@ pub fn auto_map(headers: &[String]) -> Vec<String> {
         .iter()
         .map(|h| {
             let n = crate::publish::norm(h);
+            if n.strip_prefix("photo").and_then(|d| d.parse::<u32>().ok()).is_some_and(|d| (1..=20).contains(&d)) {
+                return "photos".to_string();
+            }
             IMPORT_FIELDS.iter().find(|(_, names)| names.contains(&n.as_str())).map(|(f, _)| f.to_string()).unwrap_or_default()
         })
         .collect()

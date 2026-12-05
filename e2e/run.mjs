@@ -120,6 +120,9 @@ z.close()`, zipPath, path.join(root, "templates/inventory-template.csv"), path.j
   await page.goto(`${B}/vehicles/${vid}`);
   await page.getByRole("button", { name: "Rotate left" }).nth(1).click();
   await page.waitForFunction(async (id) => (await (await fetch(`/api/vehicles/${id}`)).json()).photos[1].rotation === 0, vid, { timeout: 10000 });
+  // NHTSA recalls and ratings have their own card (looked up in the background when online).
+  await page.getByText("Recalls and safety ratings (NHTSA)").scrollIntoViewIfNeeded();
+  await shot(page, "09-vehicle-recalls");
 
   // Every page renders
   for (const p of ["/inventory", "/sync", "/vin", "/documents", "/activity", "/backups", "/settings/app", "/settings/network", "/settings/google", "/settings/users", "/settings/diagnostics"]) {

@@ -23,7 +23,13 @@ Fixed by the production widget. The app writes these, in this order
 
 `PageSlug, VIN, Year, Make, Model, Trim, Title, Price, Mileage, StockNumber, BodyStyle, Engine,
 Transmission, Drivetrain, FuelType, ExteriorColor, InteriorColor, Description, MainPhoto, Photo2,
-Photo3, Photo4, Photo5, Photo6, Status, ImagePreview`
+Photo3, Photo4, Photo5, Photo6, Status, ImagePreview`, then (since 0.3.1)
+`Photo7, Photo8, … Photo20`.
+
+The first 26 columns are the production widget's and never move. Photo7…Photo20 come after
+them; a sheet made by an earlier version gets them added at the end on its first sync. **The
+website only shows them once the PitStop collection and the inventory widget are set up to use
+Photo7…Photo20**: that's a change on the website, not in the app.
 
 What the widget does with them, and what the app does about it:
 
@@ -36,8 +42,8 @@ What the widget does with them, and what the app does about it:
 | No per-vehicle page | "Verified live" is confirmed by staff ("I see it on the site"), unless a vehicle-page pattern is set in Settings → Website. |
 
 - `PageSlug` is `year-make-model-stock`, set when first published and then never changed.
-- Only the first 6 photos (in the app's order) are published. If the widget's optional `Gallery`
-  column is added to the sheet and mapped, all photos are.
+- The first 20 photos (in the app's order) are written to MainPhoto and Photo2…Photo20. If the
+  widget's optional `Gallery` column is added to the sheet and mapped, all photos are.
 - Private fields (costs, profit, notes, customer details) can't be mapped to any column; the
   sync code refuses them.
 - Each sync is one sheet update: changed rows are rewritten in place, new rows appended, removed

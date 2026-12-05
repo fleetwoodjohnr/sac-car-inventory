@@ -26,6 +26,8 @@ pub const VERIFY: &str = "verify_live";
 pub const ALL_TAB: &str = "sheet_all";
 /// Sync history only: a scheduled full sync ran.
 pub const FULL_SYNC: &str = "full_sync";
+/// NHTSA recalls and safety ratings for a vehicle's year, make and model.
+pub const NHTSA: &str = "nhtsa_safety";
 
 pub fn label(kind: &str) -> &'static str {
     match kind {
@@ -38,6 +40,7 @@ pub fn label(kind: &str) -> &'static str {
         VERIFY => "Website check",
         ALL_TAB => "All inventory tab (Google Sheets)",
         FULL_SYNC => "Scheduled full sync",
+        NHTSA => "NHTSA recalls and safety ratings",
         _ => "Job",
     }
 }
@@ -194,8 +197,57 @@ pub fn resync_all(conn: &Connection) -> AppResult<usize> {
     for p in &photos {
         enqueue(conn, PHOTO, p)?;
     }
+    // Recalls change now and then: look again weekly.
+    let stale: Vec<String> = {
+        let week_ago = (chrono::Utc::now() - chrono::Duration::days(7)).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let mut st = conn.prepare(
+            "SELECT id FROM vehicles v WHERE deleted_at IS NULL AND year IS NOT NULL AND make <> '' AND model <> ''
+             AND NOT EXISTS (SELECT 1 FROM vehicle_nhtsa n WHERE n.vehicle_id = v.id AND n.fetched_at > ?1)",
+        )?;
+        st.query_map([week_ago], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for id in &stale {
+        enqueue(conn, NHTSA, id)?;
+    }
     enqueue(conn, ALL_TAB, "all")?;
-    Ok(ids.len() + photos.len() + 1)
+    Ok(ids.len() + photos.len() + stale.len() + 1)
+}
+
+/// Updating to 0.3.1 brings the inventory already in use up to date (runs once, inside the
+/// migration, only for an existing database): every saved VIN decode is read again from NHTSA's
+/// stored answer (keeping the values 0.3.0 dropped), recalls and ratings are looked up, Drive
+/// folders get their new names, and the website sheet (Photo7…Photo20) and the All inventory tab
+/// are written again.
+pub fn upgrade_0_3_1(conn: &Connection) -> AppResult<()> {
+    let decoded: Vec<(String, String)> = {
+        let mut st = conn.prepare(
+            "SELECT s.vehicle_id, MAX(s.lookup_id) FROM vehicle_specifications s JOIN vehicles v ON v.id = s.vehicle_id
+             WHERE s.source = 'nhtsa' AND s.lookup_id IS NOT NULL AND v.deleted_at IS NULL GROUP BY s.vehicle_id",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+    };
+    // Specifications someone already checked against the car stay checked: the decode is the same.
+    let checked: Vec<String> = {
+        let mut st = conn.prepare("SELECT DISTINCT vehicle_id FROM vehicle_specifications WHERE source = 'nhtsa' AND verified = 1")?;
+        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for (vehicle, lookup) in &decoded {
+        if let Err(e) = crate::vinlog::attach(conn, vehicle, lookup) {
+            tracing::warn!("re-reading the VIN decode of {vehicle}: {e}");
+        }
+    }
+    for vehicle in &checked {
+        conn.execute("UPDATE vehicle_specifications SET verified = 1 WHERE vehicle_id = ?1 AND source = 'nhtsa'", [vehicle])?;
+    }
+    let folders: Vec<String> = {
+        let mut st = conn.prepare("SELECT id FROM vehicles WHERE drive_folder_id IS NOT NULL AND deleted_at IS NULL")?;
+        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for id in &folders {
+        enqueue(conn, DRIVE_FOLDER, id)?;
+    }
+    resync_all(conn)?;
+    Ok(())
 }
 
 /// When the scheduled full sync last ran.
@@ -281,6 +333,7 @@ async fn run_one(core: &Arc<Core>, kind: &str, target: &str) -> AppResult<Outcom
         BACKUP => crate::drive_sync::backup(core, target).await,
         VERIFY => crate::publish::verify_live(core, target).await,
         ALL_TAB => crate::publish::write_all_tab(core).await,
+        NHTSA => crate::nhtsa::refresh(core, target).await,
         _ => Err(AppError::Other(format!("Unknown job kind {kind}"))),
     }
 }
@@ -311,7 +364,7 @@ pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
         Ok(())
     })?;
     // Folders and photos first: listings wait for their photos.
-    let order = [DRIVE_FOLDER, PHOTO, DOCUMENT, VIN_REPORT, BACKUP, VERIFY];
+    let order = [DRIVE_FOLDER, PHOTO, DOCUMENT, VIN_REPORT, BACKUP, VERIFY, NHTSA];
     for kind in order {
         for (id, k, target) in due.iter().filter(|(_, k, _)| k == kind) {
             let r = run_one(core, k, target).await;

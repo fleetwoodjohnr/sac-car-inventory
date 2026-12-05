@@ -5158,7 +5158,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sac-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "argon2",
  "axum",
@@ -5211,7 +5211,7 @@ dependencies = [
 
 [[package]]
 name = "sac-inventory"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "sac-core",
  "serde_json",

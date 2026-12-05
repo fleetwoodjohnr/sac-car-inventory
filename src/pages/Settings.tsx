@@ -222,7 +222,7 @@ function StartOver() {
   return (
     <section className="border-t border-border pt-4">
       <h3 className="mb-1 font-semibold">Start over</h3>
-      <p className="mb-2 text-text-2">Erase every vehicle, photo, document, user, setting and backup on this computer, forget the Google sign-in, and run setup again. The website sheet and Drive files stay in Google.</p>
+      <p className="mb-2 text-text-2">Erase every vehicle, photo, document, user, setting and backup on this computer, forget the Google sign-in, and run setup again. The website sheet and Drive files stay in Google and are used again when you reconnect; delete old rows and folders there if those cars are gone.</p>
       <Button variant="danger" onClick={() => setOpen(true)}>Erase everything…</Button>
       {open && (
         <Modal
@@ -541,7 +541,17 @@ export function GoogleSection() {
         "Drive folders",
         !!s.root_folder_id,
         <div className="flex flex-wrap items-center gap-2">
-          {s.root_folder_id ? <span>Folder “{s.root_folder_name}” with Vehicles, Backups and Archive inside.</span> : <span className="text-text-2">Made for you when you sign in: a folder for photos, documents and backups.</span>}
+          {s.root_folder_id ? (
+            <span>
+              Folder{" "}
+              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://drive.google.com/drive/folders/${s.root_folder_id}`}>
+                “{s.root_folder_name}” <ExternalLink className="inline size-3" />
+              </a>{" "}
+              with Vehicles, Backups and Archive inside.
+            </span>
+          ) : (
+            <span className="text-text-2">Made for you when you sign in: a folder for photos, documents and backups. A folder and sheet the app made before are used again.</span>
+          )}
           <Button size="sm" disabled={!d.connected} busy={busy === "folders"} onClick={() => run("folders", () => post("/api/google/folders", {}), "Folders ready")}>{s.root_folder_id ? "Check folders" : "Create folders"}</Button>
           <Button size="sm" variant="ghost" disabled={!s.root_folder_id} busy={busy === "test-drive"} onClick={() => test("drive")}>Test</Button>
           {result.drive && <Badge tone={result.drive.ok ? "green" : "red"}>{result.drive.message}</Badge>}

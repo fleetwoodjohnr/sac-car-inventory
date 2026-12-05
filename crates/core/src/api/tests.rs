@@ -289,7 +289,8 @@ async fn template_csv_download_matches_the_sheet_contract() {
     let r = t.call("GET", "/api/templates/sheet.csv", None, Req { cookie: Some(&tok), ..Default::default() }).await;
     let text = r.body.as_str().unwrap().to_string();
     assert!(text.starts_with("PageSlug,VIN,Year,Make,Model,Trim,Title,Price,Mileage,StockNumber,"));
-    assert!(text.lines().next().unwrap().ends_with("Status,ImagePreview"));
+    let header = text.lines().next().unwrap();
+    assert!(header.contains(",Photo6,Status,ImagePreview,Photo7,") && header.ends_with(",Photo20"), "{header}");
 }
 
 #[tokio::test]
@@ -357,17 +358,23 @@ async fn page_import_refuses_local_addresses() {
     }
 }
 
-/// Signing in makes the Drive folders and the website sheet; signing in again makes nothing new.
+/// Signing in makes the Drive folders and the website sheet once. Signing in again, pressing
+/// "Check folders", or a fresh start (an empty database) reuses them; only a tree this Google
+/// account can't see (a restore signed in as someone else) is made anew.
 #[tokio::test]
 async fn first_sign_in_makes_folders_and_sheet() {
+    use std::sync::Mutex;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, Request as WReq, ResponseTemplate};
     let server = MockServer::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut core = Core::memory(dir.path().to_path_buf()).unwrap();
-    core.endpoints.point_at(&server.uri());
-    let core = Arc::new(core);
-    crate::google::test_sign_in(&core);
+    let fresh_core = || {
+        let mut core = Core::memory(tempfile::tempdir().unwrap().keep()).unwrap();
+        core.endpoints.point_at(&server.uri());
+        let core = Arc::new(core);
+        crate::google::test_sign_in(&core);
+        core
+    };
+    let core = fresh_core();
     let names = [
         ("root", crate::drive_sync::ROOT_NAME),
         ("veh", "Vehicles"),
@@ -375,17 +382,32 @@ async fn first_sign_in_makes_folders_and_sheet() {
         ("arc", "Archived Vehicles"),
         ("sheet", crate::publish::SHEET_NAME),
     ];
+    // What this Google account's Drive holds (the app sees only what it made).
+    let made: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let m2 = made.clone();
     Mock::given(method("POST"))
         .and(path("/drive/v3/files"))
         .respond_with(move |r: &WReq| {
             let name = serde_json::from_slice::<Value>(&r.body).unwrap()["name"].as_str().unwrap().to_string();
-            ResponseTemplate::new(200).set_body_json(json!({"id": names.iter().find(|(_, n)| *n == name).unwrap().0}))
+            let (id, _) = names.iter().find(|(_, n)| *n == name).unwrap();
+            m2.lock().unwrap().push(id);
+            ResponseTemplate::new(200).set_body_json(json!({"id": id}))
         })
         .mount(&server)
         .await;
+    let m3 = made.clone();
     Mock::given(method("GET"))
         .and(path("/drive/v3/files"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": []})))
+        .respond_with(move |r: &WReq| {
+            let q = r.url.query_pairs().find(|(k, _)| k == "q").unwrap().1.to_string();
+            let name = q.split('\'').nth(1).unwrap().to_string();
+            let files: Vec<Value> = names
+                .iter()
+                .filter(|(id, n)| *n == name && m3.lock().unwrap().contains(id))
+                .map(|(id, _)| json!({"id": id, "name": name}))
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({ "files": files }))
+        })
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -395,9 +417,19 @@ async fn first_sign_in_makes_folders_and_sheet() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
+        .and(path("/drive/v3/files/gone"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": {"code": 404, "message": "File not found: gone."}})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let m4 = made.clone();
+    Mock::given(method("GET"))
         .and(path_regex(r"^/drive/v3/files/[a-z]+$"))
         .respond_with(move |r: &WReq| {
             let id = r.url.path().rsplit('/').next().unwrap().to_string();
+            if !m4.lock().unwrap().contains(&id.as_str()) {
+                return ResponseTemplate::new(404).set_body_json(json!({"error": {"code": 404, "message": "File not found"}}));
+            }
             let (_, name) = names.iter().find(|(i, _)| *i == id).unwrap();
             let mime = if id == "sheet" { crate::google::SHEET_MIME } else { crate::google::FOLDER_MIME };
             ResponseTemplate::new(200)
@@ -429,7 +461,7 @@ async fn first_sign_in_makes_folders_and_sheet() {
             .count()
     };
     assert_eq!(posts().await, 5, "root, three subfolders, the sheet");
-    // The header row is the dealership's sheet columns.
+    // The header row is the dealership's sheet columns, and the sheet is made wide enough.
     let reqs = server.received_requests().await.unwrap();
     let batch = reqs.iter().find(|r| r.url.path().ends_with(":batchUpdate")).unwrap();
     let body: Value = serde_json::from_slice(&batch.body).unwrap();
@@ -440,14 +472,43 @@ async fn first_sign_in_makes_folders_and_sheet() {
         .map(|v| v["userEnteredValue"]["stringValue"].as_str().unwrap())
         .collect();
     assert_eq!(&headers[..3], ["PageSlug", "VIN", "Year"]);
-    assert!(headers.contains(&"ImagePreview"));
+    assert_eq!(headers.len(), 40);
+    assert_eq!(body["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["columnCount"], 40);
+    assert_eq!(headers[25], "ImagePreview", "the first 26 columns are the website's, unchanged");
 
+    // A vehicle with a folder, to see that checking the same tree doesn't re-upload everything.
+    let v = core.tx(|c| crate::vehicles::create(c, &crate::audit::Actor::system(), &Default::default())).unwrap();
+    core.tx(|c| Ok(c.execute("UPDATE vehicles SET drive_folder_id = 'vf' WHERE id = ?1", [&v.id])?)).unwrap();
     admin::provision(&core).await.unwrap();
-    assert_eq!(posts().await, 5, "a reconnect makes nothing new");
+    admin::provision(&core).await.unwrap();
+    assert_eq!(posts().await, 5, "a reconnect or \"Check folders\" makes nothing new");
+    assert_eq!(core.read(|c| crate::vehicles::get(c, &v.id)).unwrap().drive_folder_id.as_deref(), Some("vf"));
 
-    // An API that isn't turned on says what to do.
+    // A fresh start on this computer (or a reinstall): the existing tree and sheet are reused.
+    let again = fresh_core();
+    let g = admin::provision(&again).await.unwrap();
+    assert_eq!((g.root_folder_id.as_str(), g.vehicles_folder_id.as_str(), g.spreadsheet_id.as_str()), ("root", "veh", "sheet"));
+    assert_eq!(posts().await, 5, "one tree and one sheet, however often setup runs");
+
+    // A restored copy signed in to a Google account that can't see the old tree: make its own.
+    made.lock().unwrap().clear();
+    let other = fresh_core();
+    other
+        .tx(|c| {
+            let mut g = crate::settings::google(c)?;
+            (g.root_folder_id, g.spreadsheet_id) = ("gone".into(), "gone".into());
+            crate::settings::save_google(c, &g)
+        })
+        .unwrap();
+    let g = admin::provision(&other).await.unwrap();
+    assert_eq!((g.root_folder_id.as_str(), g.spreadsheet_id.as_str()), ("root", "sheet"));
+    assert_eq!(posts().await, 10);
+
+    // "Gone" is only a 404; an outage is an error, so nothing is made twice because of it.
+    assert!(!crate::google::usable(&core, "gone").await.unwrap());
     let e = crate::google::file_meta(&core, "off").await.unwrap_err().to_string();
     assert!(e.contains("Turn this API on") && e.contains("console.developers.google.com"), "{e}");
+    assert!(crate::google::usable(&core, "off").await.is_err());
 }
 
 #[tokio::test]

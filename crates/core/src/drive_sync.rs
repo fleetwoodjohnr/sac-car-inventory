@@ -14,7 +14,8 @@ use std::time::Duration;
 
 pub const ROOT_NAME: &str = "Surratt Auto Inventory";
 
-/// Create (or find) the folder tree: <root>/Vehicles, /Backups, /Archived Vehicles.
+/// Create (or find) the folder tree: <root>/Vehicles, /Backups, /Archived Vehicles. Moving to a
+/// different root re-uploads every vehicle's files there; checking the same root changes nothing.
 pub async fn setup_folders(core: &Core, root_name: &str, existing_root: Option<&str>) -> AppResult<settings::Google> {
     let root = match existing_root {
         Some(id) => {
@@ -34,12 +35,17 @@ pub async fn setup_folders(core: &Core, root_name: &str, existing_root: Option<&
     let name = google::file_meta(core, &root).await?["name"].as_str().unwrap_or(root_name).to_string();
     core.tx(|c| {
         let mut g = settings::google(c)?;
+        let moved = g.root_folder_id != root;
         g.root_folder_id = root.clone();
         g.root_folder_name = name.clone();
         g.vehicles_folder_id = vehicles.clone();
         g.backups_folder_id = backups.clone();
         g.archive_folder_id = archive.clone();
         settings::save_google(c, &g)?;
+        if !moved {
+            // Same tree, checked again: nothing to redo.
+            return Ok(g);
+        }
         // Vehicles' folders belong to the old tree; make them again under the new one.
         c.execute("UPDATE vehicles SET drive_folder_id = NULL", [])?;
         c.execute("DELETE FROM google_drive_files WHERE kind LIKE 'folder:%'", [])?;
@@ -69,9 +75,10 @@ pub async fn test_drive(core: &Core) -> AppResult<String> {
     Ok(format!("Wrote, read and removed a test file in “{}”.", g.root_folder_name))
 }
 
+/// "SA1001 2019 Nissan Sentra": stock number, then year, make and model.
 fn folder_name(v: &crate::vehicles::Vehicle) -> String {
     let title = crate::vehicles::title_of(v.year, &v.make, &v.model, "");
-    let name = if title.is_empty() { v.stock_number.clone() } else { format!("{} - {title}", v.stock_number) };
+    let name = if title.is_empty() { v.stock_number.clone() } else { format!("{} {title}", v.stock_number) };
     name.replace(['/', '\\'], "-")
 }
 
@@ -98,9 +105,14 @@ pub async fn ensure_vehicle_folder(core: &Core, vehicle_id: &str) -> AppResult<S
     let parent = if v.on_lot() { &g.vehicles_folder_id } else { &g.archive_folder_id };
     let folder = match &v.drive_folder_id {
         Some(id) => {
-            let m = google::file_meta(core, id).await;
+            // Only a folder that is really gone (not found or trashed) is made again; an outage
+            // or rate limit is an error and the job retries, so no duplicate folder appears.
+            let m = match google::file_meta(core, id).await {
+                Err(AppError::NotFound(_)) => None,
+                other => Some(other?),
+            };
             match m {
-                Ok(m) if m["trashed"] != true => {
+                Some(m) if m["trashed"] != true => {
                     let parents: Vec<String> = m["parents"]
                         .as_array()
                         .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
@@ -336,3 +348,26 @@ pub fn trash_later(core: &Arc<Core>, ids: (Option<String>, Option<String>)) {
 }
 
 pub const RECHECK: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn vehicle_folders_are_named_stock_then_year_make_model() {
+        let conn = crate::db::open_memory().unwrap();
+        let who = crate::audit::Actor::system();
+        let input = crate::vehicles::Input {
+            stock_number: Some("SA1001".into()),
+            year: Some(Some(2019)),
+            make: Some("Nissan".into()),
+            model: Some("Sentra".into()),
+            trim: Some("SV".into()),
+            ..Default::default()
+        };
+        let v = crate::vehicles::create(&conn, &who, &input).unwrap();
+        assert_eq!(super::folder_name(&v), "SA1001 2019 Nissan Sentra");
+        let bare =
+            crate::vehicles::create(&conn, &who, &crate::vehicles::Input { stock_number: Some("SA1002".into()), ..Default::default() })
+                .unwrap();
+        assert_eq!(super::folder_name(&bare), "SA1002");
+    }
+}

@@ -612,6 +612,9 @@ pub fn create(conn: &Connection, who: &Actor, i: &Input) -> AppResult<Vehicle> {
     audit::record(conn, who, "vehicle.create", Some(&id), &format!("Added {} {}", v.stock_number, v.title), None, Some(snapshot(&v)))?;
     sync::enqueue(conn, sync::DRIVE_FOLDER, &id)?;
     sync::enqueue(conn, sync::ALL_TAB, "all")?;
+    if v.year.is_some() && !v.make.is_empty() && !v.model.is_empty() {
+        sync::enqueue(conn, sync::NHTSA, &id)?;
+    }
     Ok(v)
 }
 
@@ -657,6 +660,9 @@ pub fn update(conn: &Connection, who: &Actor, id: &str, i: &Input) -> AppResult<
     }
     if before.stock_number != after.stock_number || before.title != after.title {
         sync::enqueue(conn, sync::DRIVE_FOLDER, id)?;
+    }
+    if (before.year, &before.make, &before.model) != (after.year, &after.make, &after.model) {
+        sync::enqueue(conn, sync::NHTSA, id)?;
     }
     sync::vehicle_changed(conn, id)?;
     get(conn, id)
@@ -903,6 +909,8 @@ pub struct Detail {
     pub status_history: Vec<Value>,
     pub publish_problems: Vec<String>,
     pub photos: Vec<crate::photos::Photo>,
+    /// NHTSA recalls and safety ratings, once looked up: `{recalls, ratings, fetched_at}`.
+    pub nhtsa: Option<Value>,
 }
 
 fn rows_json(conn: &Connection, sql: &str, id: &str) -> AppResult<Vec<Value>> {
@@ -935,6 +943,7 @@ pub fn detail(conn: &Connection, id: &str) -> AppResult<Detail> {
         st.query_map([id], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?
     };
     Ok(Detail {
+        nhtsa: crate::nhtsa::stored(conn, id)?,
         photos: crate::photos::list(conn, id)?,
         publish_problems: publish_problems(conn, &vehicle)?,
         vehicle,

@@ -162,7 +162,7 @@ export function PhotoManager({ vehicleId, photos, canEdit }: { vehicleId: string
           ))}
         </ul>
       )}
-      {photos.length > 6 && <p className="mt-2 text-[12px] text-text-3">The website shows the first 6 photos.</p>}
+      {photos.length > 20 && <p className="mt-2 text-[12px] text-text-3">The website sheet gets the first 20 photos.</p>}
       {editing && <PhotoEditor photo={editing} onClose={() => setEditing(null)} onSaved={refresh} />}
     </div>
   );

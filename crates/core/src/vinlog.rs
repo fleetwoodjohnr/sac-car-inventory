@@ -63,18 +63,36 @@ const MAP: &[(&str, &str, Option<&str>)] = &[
     ("AdaptiveCruiseControl", "adaptive_cruise_control", None),
 ];
 
-const SKIP: &[&str] = &[
-    "VIN",
-    "ErrorCode",
-    "ErrorText",
-    "AdditionalErrorText",
-    "SuggestedVIN",
-    "PossibleValues",
-    "MakeID",
-    "ModelID",
-    "ManufacturerId",
-    "VehicleDescriptor",
-];
+/// Lookup bookkeeping, not facts about the vehicle (kept in the lookup log instead).
+const SKIP: &[&str] = &["VIN", "ErrorCode", "ErrorText", "AdditionalErrorText", "SuggestedVIN", "PossibleValues"];
+
+/// Where a decoded key sorts among columns: the main values first, in [`MAP`] order.
+pub fn order(key: &str) -> usize {
+    MAP.iter().position(|(_, k, _)| *k == key).unwrap_or(MAP.len())
+}
+
+/// A decoded key as NHTSA names it, spaced for people: "engine_hp" → "Engine HP",
+/// "vpic.AirBagLocFront" → "Air Bag Loc Front".
+pub fn label(key: &str) -> String {
+    let name = MAP.iter().find(|(_, k, _)| *k == key).map(|(f, _, _)| *f).unwrap_or_else(|| key.strip_prefix("vpic.").unwrap_or(key));
+    let c: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, &ch) in c.iter().enumerate() {
+        if ch == '_' {
+            out.push(' ');
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|j| c[j]);
+        let next = c.get(i + 1);
+        let boundary = ch.is_uppercase()
+            && prev.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit() || (p.is_uppercase() && next.is_some_and(|n| n.is_lowercase())));
+        if boundary && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct DecodedValue {
@@ -122,11 +140,8 @@ pub fn parse_result(r: &HashMap<String, Value>) -> Decoded {
             values.push(DecodedValue { key: (*key).into(), value: v, unit: unit.map(Into::into), source_ref: (*field).into() });
         }
     }
-    let mut rest: Vec<(&String, String)> = r
-        .iter()
-        .filter(|(k, _)| !used.contains(&k.as_str()) && !k.starts_with("NCSA"))
-        .filter_map(|(k, v)| text(v).map(|t| (k, t)))
-        .collect();
+    let mut rest: Vec<(&String, String)> =
+        r.iter().filter(|(k, _)| !used.contains(&k.as_str())).filter_map(|(k, v)| text(v).map(|t| (k, t))).collect();
     rest.sort();
     for (k, v) in rest {
         values.push(DecodedValue { key: format!("vpic.{k}"), value: v, unit: None, source_ref: k.clone() });
@@ -426,6 +441,8 @@ pub fn get_conn(conn: &Connection, id: &str) -> AppResult<Lookup> {
         .ok_or_else(|| AppError::not_found("That VIN lookup"))?;
     let (mut lookup, body) = l;
     if let Some(d) = body.as_deref().and_then(|b| parse(b).ok()) {
+        // Read again from NHTSA's full answer, so values an older version left out appear.
+        lookup.values = d.values.clone();
         lookup.identified = d.identified;
         lookup.suggested_vin = d.suggested_vin.clone();
         lookup.proposed = proposed(&d);
@@ -522,6 +539,8 @@ pub fn attach(conn: &Connection, vehicle_id: &str, lookup_id: &str) -> AppResult
         };
         put(&format!("field.{k}"), &s, None)?;
     }
+    // Recalls and safety ratings follow the decoded year, make and model.
+    crate::sync::enqueue(conn, crate::sync::NHTSA, vehicle_id)?;
     Ok(())
 }
 
@@ -563,6 +582,10 @@ pub fn apply_to_vehicle(conn: &Connection, who: &Actor, vehicle_id: &str, lookup
         None,
     )?;
     crate::sync::vehicle_changed(conn, vehicle_id)?;
+    if !filled.is_empty() {
+        // The Drive folder is named after the year, make and model.
+        crate::sync::enqueue(conn, crate::sync::DRIVE_FOLDER, vehicle_id)?;
+    }
     Ok(filled)
 }
 
@@ -670,5 +693,81 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM vehicle_specifications WHERE vehicle_id = ?1 AND verified = 0", [&v.id], |r| r.get(0))
             .unwrap();
         assert!(specs > 10, "decoded specs stored as unverified");
+    }
+
+    #[test]
+    fn labels_read_like_nhtsa_names() {
+        assert_eq!(label("engine_hp"), "Engine HP");
+        assert_eq!(label("model_year"), "Model Year");
+        assert_eq!(label("vpic.AirBagLocFront"), "Air Bag Loc Front");
+        assert_eq!(label("vpic.NCSABodyType"), "NCSA Body Type");
+        assert_eq!(label("vpic.GVWR_to"), "GVWR to");
+        assert_eq!(label("vpic.DisplacementCC"), "Displacement CC");
+        assert!(order("model_year") < order("abs") && order("abs") < order("vpic.ValveTrainDesign"));
+    }
+
+    /// Updating a 0.3.0 database brings the inventory in use up to date, offline.
+    #[test]
+    fn updating_from_0_3_0_refreshes_the_inventory_in_use() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        for (i, sql) in db::MIGRATIONS[..2].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1).unwrap();
+        }
+        let who = Actor::system();
+        let body = fixture("decode_1HGCM82633A004352.json");
+        let raw_id = store_raw(&conn, &body).unwrap();
+        let l = log(&conn, &who, "1HGCM82633A004352", None, "x", "ok", Some(200), Some(&parse(&body).unwrap()), "", Some(&raw_id)).unwrap();
+        let v = crate::vehicles::create(&conn, &who, &crate::vehicles::Input { lookup_id: Some(l.clone()), ..Default::default() }).unwrap();
+        // A second decoded car whose specifications someone checked against it.
+        let checked = crate::vehicles::create(&conn, &who, &crate::vehicles::Input { lookup_id: Some(l), ..Default::default() }).unwrap();
+        crate::vehicles::verify_specs(&conn, &who, &checked.id).unwrap();
+        // What 0.3.0 left behind: no NCSA values (in the lookup log too), a Drive folder, a listed
+        // car, a saved mapping.
+        conn.execute("DELETE FROM vehicle_specifications WHERE key LIKE 'vpic.NCSA%' OR key = 'vpic.MakeID'", []).unwrap();
+        conn.execute(
+            "UPDATE vin_lookup_history SET normalized = (SELECT json_group_array(json(e.value)) FROM json_each(normalized) e
+             WHERE NOT (json_extract(e.value, '$.key') LIKE 'vpic.NCSA%' OR json_extract(e.value, '$.key') = 'vpic.MakeID'))",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE vehicles SET vin = '1HGCM82633A004352', year = 2003, make = 'Honda', model = 'Accord', status = 'available', published = 1, drive_folder_id = 'F1' WHERE id = ?1",
+            [&v.id],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO spreadsheet_mappings (field, column_name) VALUES ('vin', 'VIN'), ('photo_6', 'Photo6')", []).unwrap();
+        conn.execute("DELETE FROM sync_jobs", []).unwrap();
+
+        db::migrate(&mut conn, |_, _| Ok(())).unwrap();
+        assert_eq!(db::user_version(&conn).unwrap(), db::schema_version());
+        let has =
+            |key: &str| db::exists(&conn, "SELECT 1 FROM vehicle_specifications WHERE vehicle_id = ?1 AND key = ?2", [&v.id, key]).unwrap();
+        assert!(has("vpic.NCSAMake") && has("vpic.MakeID"), "re-read from the stored NHTSA answer");
+        let unchecked = |id: &str| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM vehicle_specifications WHERE vehicle_id = ?1 AND source = 'nhtsa' AND verified = 0",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(unchecked(&checked.id), 0, "checked specifications stay checked, new values included");
+        assert!(unchecked(&v.id) > 0);
+        for kind in ["drive_folder", "nhtsa_safety", "sheet_vehicle"] {
+            assert!(db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = ?2", [kind, &v.id]).unwrap(), "{kind}");
+        }
+        assert!(db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = 'sheet_all'", []).unwrap());
+        let photos: i64 = conn.query_row("SELECT COUNT(*) FROM spreadsheet_mappings WHERE field LIKE 'photo_%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(photos, 15, "Photo6 plus Photo7…Photo20");
+        // The jobs are due now (same time format as the queue uses).
+        let due: i64 = conn.query_row("SELECT COUNT(*) FROM sync_jobs WHERE next_attempt_at <= ?1", [db::now()], |r| r.get(0)).unwrap();
+        let all: i64 = conn.query_row("SELECT COUNT(*) FROM sync_jobs", [], |r| r.get(0)).unwrap();
+        assert_eq!(due, all);
+
+        // A new install has nothing to bring up to date.
+        let fresh = db::open_memory().unwrap();
+        assert!(!db::exists(&fresh, "SELECT 1 FROM sync_jobs", []).unwrap());
     }
 }

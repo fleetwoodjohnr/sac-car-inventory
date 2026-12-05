@@ -248,7 +248,32 @@ export type Detail = {
   status_history: { old_status: string | null; new_status: string; note: string; changed_at: string; by?: string }[];
   publish_problems: string[];
   photos: Photo[];
+  /** NHTSA recalls and safety ratings, as NHTSA sent them; null until looked up. */
+  nhtsa: Nhtsa | null;
 };
+
+export type Recall = {
+  NHTSACampaignNumber: string;
+  ReportReceivedDate?: string;
+  Component?: string;
+  Summary?: string;
+  Consequence?: string;
+  Remedy?: string;
+  parkIt?: boolean;
+  parkOutSide?: boolean;
+};
+export type SafetyRating = {
+  VehicleId: number;
+  VehicleDescription?: string;
+  OverallRating?: string;
+  OverallFrontCrashRating?: string;
+  FrontCrashDriversideRating?: string;
+  OverallSideCrashRating?: string;
+  SideCrashDriversideRating?: string;
+  RolloverRating?: string;
+  RolloverRating2?: string;
+};
+export type Nhtsa = { recalls: Recall[]; ratings: SafetyRating[]; fetched_at: string };
 
 export type Page<T> = { items: T[]; total: number; page: number; per_page: number };
 
