@@ -186,6 +186,28 @@ pub fn headless() -> i32 {
 
 // ---------------------------------------------------------------- desktop
 
+/// Install a downloaded RPM. Fedora's rpm (6 and later) refuses packages without a GPG signature,
+/// and the updater plugin's `rpm -U` can't be told otherwise. These bytes were already checked
+/// against this app's own update key when they were downloaded, so rpm is asked to check only
+/// that the package is intact (its digests), not who signed it.
+#[cfg(target_os = "linux")]
+fn install_rpm(bytes: &[u8]) -> AppResult<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    // A folder only this user can open, so nothing can swap the file before rpm reads it as root.
+    let dir = std::env::temp_dir().join(format!("sac-update-{}", sac_core::db::new_id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let pkg = dir.join("update.rpm");
+    let out = std::fs::write(&pkg, bytes)
+        .and_then(|()| std::process::Command::new("pkexec").args(["rpm", "-U", "--define", "_pkgverify_level digest"]).arg(&pkg).output());
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = out.map_err(|e| AppError::msg(format!("The update couldn't be installed: {e}")))?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(126 | 127) => Err(AppError::msg("The update needs the computer's administrator password, and it wasn't given.")),
+        _ => Err(AppError::msg(format!("The update couldn't be installed: {}", String::from_utf8_lossy(&out.stderr).trim()))),
+    }
+}
+
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 struct DesktopHost {
@@ -253,6 +275,10 @@ impl Host for DesktopHost {
             let (u, bytes) =
                 self.pending.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| AppError::msg("Download the update first."))?;
             let bytes = bytes.ok_or_else(|| AppError::msg("Download the update first."))?;
+            #[cfg(target_os = "linux")]
+            if tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Rpm) {
+                return install_rpm(&bytes);
+            }
             u.install(bytes).map_err(|e| AppError::msg(format!("The update couldn't be installed: {e}")))
         })
     }
@@ -353,8 +379,11 @@ pub fn run(background: bool) {
             // Fedora: the package was removed and installed again, so start fresh (before
             // anything, logs and the webview included, opens the folder).
             #[cfg(target_os = "linux")]
-            let wiped = std::env::var_os("SAC_DATA_DIR").is_none()
-                && state::fresh_after_reinstall(std::path::Path::new(state::INSTALL_ID), &paths.root);
+            let reinstalled = if std::env::var_os("SAC_DATA_DIR").is_none() {
+                state::fresh_after_reinstall(std::path::Path::new(state::INSTALL_ID), &paths.root)
+            } else {
+                state::Reinstalled::No
+            };
             if let Err(e) = paths.ensure() {
                 fatal("cannot create the data folder", e);
             }
@@ -366,8 +395,14 @@ pub fn run(background: bool) {
             }
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
             #[cfg(target_os = "linux")]
-            if wiped {
-                tracing::warn!("reinstalled: deleted the earlier install's data");
+            match &reinstalled {
+                state::Reinstalled::No => {}
+                state::Reinstalled::BackedUp(zip) => {
+                    tracing::warn!("reinstalled: started fresh; the earlier data is in Backups as {}", zip.display())
+                }
+                state::Reinstalled::KeptAt(dir) => {
+                    tracing::warn!("reinstalled: started fresh; the earlier data couldn't be backed up and is kept in {}", dir.display())
+                }
             }
             // Text-recognition models for reading VINs from photos.
             sac_core::scan::set_models_dir(ocr_dir(app.path().resource_dir().ok()));

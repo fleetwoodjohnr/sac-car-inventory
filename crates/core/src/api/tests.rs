@@ -448,7 +448,7 @@ async fn first_sign_in_makes_folders_and_sheet() {
         .mount(&server)
         .await;
 
-    let g = admin::provision(&core).await.unwrap();
+    let g = crate::drive_sync::provision(&core).await.unwrap();
     assert_eq!((g.root_folder_id.as_str(), g.vehicles_folder_id.as_str(), g.spreadsheet_id.as_str()), ("root", "veh", "sheet"));
     assert_eq!((g.spreadsheet_name.as_str(), g.sheet_title.as_str()), (crate::publish::SHEET_NAME, "Inventory"));
     let posts = || async {
@@ -479,14 +479,14 @@ async fn first_sign_in_makes_folders_and_sheet() {
     // A vehicle with a folder, to see that checking the same tree doesn't re-upload everything.
     let v = core.tx(|c| crate::vehicles::create(c, &crate::audit::Actor::system(), &Default::default())).unwrap();
     core.tx(|c| Ok(c.execute("UPDATE vehicles SET drive_folder_id = 'vf' WHERE id = ?1", [&v.id])?)).unwrap();
-    admin::provision(&core).await.unwrap();
-    admin::provision(&core).await.unwrap();
+    crate::drive_sync::provision(&core).await.unwrap();
+    crate::drive_sync::provision(&core).await.unwrap();
     assert_eq!(posts().await, 5, "a reconnect or \"Check folders\" makes nothing new");
     assert_eq!(core.read(|c| crate::vehicles::get(c, &v.id)).unwrap().drive_folder_id.as_deref(), Some("vf"));
 
     // A fresh start on this computer (or a reinstall): the existing tree and sheet are reused.
     let again = fresh_core();
-    let g = admin::provision(&again).await.unwrap();
+    let g = crate::drive_sync::provision(&again).await.unwrap();
     assert_eq!((g.root_folder_id.as_str(), g.vehicles_folder_id.as_str(), g.spreadsheet_id.as_str()), ("root", "veh", "sheet"));
     assert_eq!(posts().await, 5, "one tree and one sheet, however often setup runs");
 
@@ -500,7 +500,7 @@ async fn first_sign_in_makes_folders_and_sheet() {
             crate::settings::save_google(c, &g)
         })
         .unwrap();
-    let g = admin::provision(&other).await.unwrap();
+    let g = crate::drive_sync::provision(&other).await.unwrap();
     assert_eq!((g.root_folder_id.as_str(), g.spreadsheet_id.as_str()), ("root", "sheet"));
     assert_eq!(posts().await, 10);
 
@@ -530,4 +530,153 @@ async fn live_events_without_an_id_still_carry_data() {
     let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await.unwrap().unwrap().unwrap();
     let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
     assert!(text.contains("event: google\n") && text.contains("data: -\n"), "{text:?}");
+}
+
+/// A backup whose Drive folder and website sheet are now in the Drive trash (or out of this
+/// account's reach) is restored: the app moves to the usable tree, says so, re-sends everything
+/// there, and never writes to the trashed sheet. Sheets would accept those writes silently.
+#[tokio::test]
+async fn a_restored_copy_never_writes_into_the_drive_trash() {
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, Request as WReq, ResponseTemplate};
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = Core::memory(dir.path().to_path_buf()).unwrap();
+    core.endpoints.point_at(&server.uri());
+    let core = Arc::new(core);
+    let t = T { app: router(core.clone(), false), core: core.clone(), _dir: dir };
+    let (tok, csrf) = t.admin().await;
+    crate::google::test_sign_in(&core);
+    core.secrets.set("google:refresh", "refresh").unwrap();
+
+    // The snapshot: its tree "root" and sheet "sheet", and a listed car with folder "vf".
+    core.tx(|c| {
+        let mut g = crate::settings::google(c)?;
+        (g.root_folder_id, g.vehicles_folder_id, g.spreadsheet_id) = ("root".into(), "veh".into(), "sheet".into());
+        crate::settings::save_google(c, &g)?;
+        let v = crate::vehicles::create(c, &crate::audit::Actor::system(), &Default::default())?;
+        c.execute("UPDATE vehicles SET published = 1, status = 'available', drive_folder_id = 'vf' WHERE id = ?1", [&v.id])?;
+        // A photo online in the old tree: its website link dies with the trashed folder.
+        c.execute(
+            "INSERT INTO vehicle_photos (id, vehicle_id, sha256, original_file, web_file, web_sha256, width, height, drive_web_id, uploaded_web_sha256, public_url, url_verified_at, created_at)
+             VALUES ('p1', ?1, 'h', 'o.jpg', 'w.jpg', 'ws', 1, 1, 'oldphoto', 'ws', 'https://lh3.googleusercontent.com/d/oldphoto', ?2, ?2)",
+            rusqlite::params![v.id, crate::db::now()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let zip = crate::backup_jobs::create(&core, &crate::audit::Actor::system(), "manual").unwrap();
+
+    // Google Drive now: the snapshot's tree is in the trash; another tree the app made is fine.
+    let trashed = ["root", "veh", "sheet", "vf"];
+    let usable = [
+        ("root2", crate::drive_sync::ROOT_NAME),
+        ("veh2", "Vehicles"),
+        ("bak2", "Backups"),
+        ("arc2", "Archived Vehicles"),
+        ("sheet2", crate::publish::SHEET_NAME),
+    ];
+    Mock::given(method("GET"))
+        .and(path("/drive/v3/files"))
+        .respond_with(move |r: &WReq| {
+            let q = r.url.query_pairs().find(|(k, _)| k == "q").unwrap().1.to_string();
+            assert!(q.contains("trashed = false"));
+            let name = q.split('\'').nth(1).unwrap().to_string();
+            let files: Vec<Value> = usable.iter().filter(|(_, n)| *n == name).map(|(id, n)| json!({"id": id, "name": n})).collect();
+            ResponseTemplate::new(200).set_body_json(json!({ "files": files }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/drive/v3/files/[a-z0-9]+$"))
+        .respond_with(move |r: &WReq| {
+            let id = r.url.path().rsplit('/').next().unwrap().to_string();
+            let mime = if id.starts_with("sheet") { crate::google::SHEET_MIME } else { crate::google::FOLDER_MIME };
+            let meta = |gone: bool| {
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"id": id, "name": id, "mimeType": mime, "trashed": gone, "capabilities": {"canAddChildren": true}}),
+                )
+            };
+            if trashed.contains(&id.as_str()) {
+                meta(true)
+            } else if usable.iter().any(|(i, _)| *i == id) {
+                meta(false)
+            } else {
+                ResponseTemplate::new(404).set_body_json(json!({"error": {"code": 404, "message": "File not found"}}))
+            }
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sheets/v4/spreadsheets/sheet2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sheets": [{"properties": {"sheetId": 0, "title": "Inventory"}}]})))
+        .mount(&server)
+        .await;
+
+    let r = t.upload("/api/backups/upload-restore", &tok, &csrf, ("backup.zip", &std::fs::read(&zip).unwrap()), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["connected"], true);
+    assert_eq!((r.body["google"]["root_folder_id"].as_str(), r.body["google"]["spreadsheet_id"].as_str()), (Some("root2"), Some("sheet2")));
+    let notice = r.body["google"]["notice"].as_str().unwrap();
+    assert!(notice.contains("Drive trash") && notice.contains("“sheet2”"), "{notice}");
+
+    // Everything is re-sent to the new tree: the car's folder starts over, its row and the tab are queued.
+    let v = core
+        .read(|c| {
+            Ok(c.query_row("SELECT id, drive_folder_id FROM vehicles", [], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?)
+        })
+        .unwrap();
+    assert_eq!(v.1, None);
+    for kind in [crate::sync::DRIVE_FOLDER, crate::sync::SHEET] {
+        assert!(
+            core.read(|c| crate::db::exists(
+                c,
+                "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = ?2 AND status = 'queued'",
+                [kind, &v.0]
+            ))
+            .unwrap(),
+            "{kind}"
+        );
+    }
+    // The photo goes up again into the new tree, so the sheet never points at the trashed copy.
+    let photo = core
+        .read(|c| {
+            Ok(c.query_row("SELECT drive_web_id, public_url, url_verified_at FROM vehicle_photos WHERE id = 'p1'", [], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+            })?)
+        })
+        .unwrap();
+    assert_eq!(photo, (None, None, None));
+    assert!(
+        core.read(|c| crate::db::exists(
+            c,
+            "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = 'p1' AND status = 'queued'",
+            [crate::sync::PHOTO]
+        ))
+        .unwrap()
+    );
+    let switches = || {
+        core.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM sync_history WHERE kind = 'google_check'", [], |r| r.get::<_, i64>(0))?))
+            .unwrap()
+    };
+    assert_eq!(switches(), 1);
+
+    // Sync runs: the target is fine now, so no second switch, and nothing ever reaches the trashed sheet.
+    crate::sync::run_due(&core).await.unwrap();
+    assert_eq!(switches(), 1);
+    assert_eq!(core.read(crate::settings::google).unwrap().spreadsheet_id, "sheet2");
+    let reqs = server.received_requests().await.unwrap();
+    let old_sheet = reqs.iter().filter(|r| {
+        r.url.path().strip_prefix("/sheets/v4/spreadsheets/").is_some_and(|rest| rest.split(['/', ':']).next() == Some("sheet"))
+    });
+    assert_eq!(old_sheet.count(), 0, "never a write (or read) to the trashed sheet");
+
+    // The notice stays until someone presses OK in Settings → Google.
+    let r = t
+        .call("POST", "/api/google/notice/dismiss", Some(json!({})), Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() })
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(core.read(crate::settings::google).unwrap().notice, "");
 }

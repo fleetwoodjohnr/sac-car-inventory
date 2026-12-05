@@ -28,6 +28,8 @@ pub const ALL_TAB: &str = "sheet_all";
 pub const FULL_SYNC: &str = "full_sync";
 /// NHTSA recalls and safety ratings for a vehicle's year, make and model.
 pub const NHTSA: &str = "nhtsa_safety";
+/// Not a queued job: history entries for a switch to another Drive folder or sheet.
+pub const GOOGLE_CHECK: &str = "google_check";
 
 pub fn label(kind: &str) -> &'static str {
     match kind {
@@ -41,6 +43,7 @@ pub fn label(kind: &str) -> &'static str {
         ALL_TAB => "All inventory tab (Google Sheets)",
         FULL_SYNC => "Scheduled full sync",
         NHTSA => "NHTSA recalls and safety ratings",
+        GOOGLE_CHECK => "Google Drive folder and sheet",
         _ => "Job",
     }
 }
@@ -339,6 +342,22 @@ async fn run_one(core: &Arc<Core>, kind: &str, target: &str) -> AppResult<Outcom
 }
 
 /// Process every job that is due now. Sheet jobs go to Google in one batch.
+/// Never write into a folder tree or sheet that's in the Drive trash or out of this Google
+/// account's reach (a restored backup, or one trashed by hand): Sheets still accepts writes to a
+/// trashed sheet, so nothing would look wrong. Two quick checks; if either fails, move to a usable
+/// folder and sheet first. Offline or a Google error: carry on, the jobs report it.
+async fn check_google_target(core: &Arc<Core>) {
+    let Ok(g) = core.read(crate::settings::google) else { return };
+    let usable = async {
+        Ok::<_, AppError>(crate::google::usable(core, &g.root_folder_id).await? && crate::google::usable(core, &g.spreadsheet_id).await?)
+    };
+    if let Ok(false) = usable.await
+        && let Err(e) = crate::drive_sync::provision(core).await
+    {
+        tracing::warn!("checking the Google Drive folder and sheet: {e}");
+    }
+}
+
 pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
     let max_attempts = core.read(|c| Ok(crate::settings::app(c)?.sync_max_attempts as i64))?.max(1);
     let due: Vec<(String, String, String)> = core.tx(|c| {
@@ -355,6 +374,9 @@ pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
     })?;
     if due.is_empty() {
         return Ok(0);
+    }
+    if due.iter().any(|(_, k, _)| ![VERIFY, NHTSA].contains(&k.as_str())) && crate::google::connected(core) {
+        check_google_target(core).await;
     }
     let started = db::now();
     core.tx(|c| {

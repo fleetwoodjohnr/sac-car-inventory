@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { DatabaseBackup, Download, RotateCcw, Upload } from "lucide-react";
+import { DatabaseBackup, Download, ExternalLink, RotateCcw, Upload } from "lucide-react";
 import { api, can, isLocal, apiBlob, get, post, saveBlob, type Session } from "../api";
 import { scheduleText, type Schedule } from "./Settings";
 import { Badge, Button, Card, Empty, ErrorBox, Modal, Notice, PageHeader, Spinner, errText, useToast, when } from "../ui";
@@ -98,10 +98,17 @@ export default function Backups({ session }: { session: Session }) {
   );
 }
 
+type Restored = {
+  manifest: Manifest;
+  connected: boolean;
+  google: { root_folder_id: string; root_folder_name: string; spreadsheet_id: string; spreadsheet_name: string; notice: string } | null;
+};
+
 function RestoreDialog({ target, onClose }: { target: { name?: string; file?: File }; onClose: () => void }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
+  const [done, setDone] = useState<Restored | null>(null);
   const go = async () => {
     setBusy(true);
     setErr(null);
@@ -109,14 +116,38 @@ function RestoreDialog({ target, onClose }: { target: { name?: string; file?: Fi
       if (target.file) {
         const fd = new FormData();
         fd.append("file", target.file, target.file.name);
-        await api("/api/backups/upload-restore", { form: fd });
-      } else await post(`/api/backups/${encodeURIComponent(target.name!)}/restore`);
-      location.href = "/";
+        setDone(await api<Restored>("/api/backups/upload-restore", { form: fd }));
+      } else setDone(await post<Restored>(`/api/backups/${encodeURIComponent(target.name!)}/restore`));
     } catch (e) {
       setErr(e);
       setBusy(false);
     }
   };
+  // Users and sign-ins come from the backup too, so start again from the top.
+  const leave = () => (location.href = "/");
+  if (done) {
+    const g = done.google;
+    return (
+      <Modal open title="Backup restored" onClose={leave} footer={<Button variant="primary" onClick={leave}>Continue</Button>}>
+        <div className="flex flex-col gap-3">
+          <p>Restored the backup from {when(done.manifest.created_at)}.</p>
+          {g?.spreadsheet_id ? (
+            <p>
+              Sending everything to Google now: the sheet{" "}
+              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://docs.google.com/spreadsheets/d/${g.spreadsheet_id}/edit`}>“{g.spreadsheet_name}” <ExternalLink className="inline size-3" /></a>{" "}
+              in the folder{" "}
+              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://drive.google.com/drive/folders/${g.root_folder_id}`}>“{g.root_folder_name}” <ExternalLink className="inline size-3" /></a>. Watch it finish in Synchronization.
+            </p>
+          ) : done.connected ? (
+            <Notice tone="warn">Google couldn't be checked just now (offline?). The app sends everything once it can; see Settings → Google and Synchronization.</Notice>
+          ) : (
+            <Notice tone="warn">Google isn't signed in on this computer. Sign in in Settings → Google to send the restored inventory to Drive and the website sheet.</Notice>
+          )}
+          {g?.notice && <Notice tone="warn">{g.notice}</Notice>}
+        </div>
+      </Modal>
+    );
+  }
   return (
     <Modal open title="Restore a backup" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="danger" busy={busy} disabled={typed !== "RESTORE"} onClick={go}>Restore</Button></>}>
       <div className="flex flex-col gap-3">

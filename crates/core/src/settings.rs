@@ -235,6 +235,8 @@ pub struct Google {
     pub sheet_id: Option<i64>,
     pub last_sync_at: String,
     pub last_error: String,
+    /// Set when the app had to move to another folder or sheet; shown in Settings → Google.
+    pub notice: String,
 }
 
 pub fn dealership(conn: &Connection) -> AppResult<Dealership> {

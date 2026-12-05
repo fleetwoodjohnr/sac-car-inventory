@@ -46,6 +46,7 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/oauth/google/callback", get(google_callback))
         .route("/api/google/folders", post(google_provision))
         .route("/api/google/sheet", post(google_provision))
+        .route("/api/google/notice/dismiss", post(google_notice_dismiss))
         .route("/api/google/sheet/select", post(google_select_sheet))
         .route("/api/google/mapping", get(get_mapping).put(put_mapping))
         .route("/api/google/preview", get(sheet_preview))
@@ -362,7 +363,7 @@ async fn google_callback(State(core): S, _l: Local, Query(q): Query<Callback>) -
         Ok(email) => {
             core.host.show();
             let who = format!("Signed in as {}.", html_escape(&email));
-            match provision(&core).await {
+            match crate::drive_sync::provision(&core).await {
                 Ok(g) => (
                     "Google connected",
                     format!(
@@ -397,34 +398,6 @@ async fn google_callback(State(core): S, _l: Local, Query(q): Query<Callback>) -
     ))
 }
 
-/// Right after signing in (and from the Create/Check buttons), make sure there is exactly one
-/// Drive folder tree and one website sheet: keep the ones in use, else reuse the ones this app
-/// made before (a fresh start, a reinstall, a restore on another computer), else create them.
-pub(super) async fn provision(core: &Arc<Core>) -> AppResult<settings::Google> {
-    let _one = core.google.provisioning.lock().await;
-    let g = core.read(settings::google)?;
-    let root = if crate::google::usable(core, &g.root_folder_id).await? {
-        Some(g.root_folder_id)
-    } else {
-        crate::google::find_file(core, crate::drive_sync::ROOT_NAME, crate::google::FOLDER_MIME, None).await?
-    };
-    crate::drive_sync::setup_folders(core, crate::drive_sync::ROOT_NAME, root.as_deref()).await?;
-    let g = core.read(settings::google)?;
-    if !crate::google::usable(core, &g.spreadsheet_id).await? {
-        let found = crate::google::find_file(core, crate::publish::SHEET_NAME, crate::google::SHEET_MIME, Some(&g.root_folder_id)).await?;
-        let (g, what) = match found {
-            Some(id) => (crate::publish::select_sheet(core, &id, "Inventory").await?, "Using the existing inventory sheet"),
-            None => (crate::publish::create_inventory_sheet(core, crate::publish::SHEET_NAME).await?, "Created the inventory sheet"),
-        };
-        core.tx(|c| {
-            audit::record(c, &Actor::system(), "google.sheet_create", None, &format!("{what} “{}”", g.spreadsheet_name), None, None)
-        })?;
-    }
-    core.sync_wake.notify_one();
-    core.emit("google", None);
-    core.read(settings::google)
-}
-
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -439,9 +412,20 @@ async fn google_disconnect(State(core): S, me: Me) -> J {
 /// "Create folders" / "Check folders" / "Create sheet": the same find-or-make as after sign-in.
 async fn google_provision(State(core): S, me: Me) -> J {
     me.require("settings.manage")?;
-    let g = provision(&core).await?;
+    let g = crate::drive_sync::provision(&core).await?;
     core.tx(|c| audit::record(c, &me.actor(), "google.folders", None, "Checked the Drive folders and the website sheet", None, None))?;
     Ok(Json(json!(g)))
+}
+
+async fn google_notice_dismiss(State(core): S, me: Me) -> J {
+    me.require("settings.manage")?;
+    core.tx(|c| {
+        let mut g = settings::google(c)?;
+        g.notice.clear();
+        settings::save_google(c, &g)
+    })?;
+    core.emit("google", None);
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]
@@ -611,8 +595,22 @@ async fn restore_from(core: Arc<Core>, me: &Me, path: std::path::PathBuf) -> J {
     let m = tokio::task::spawn_blocking(move || crate::backup_jobs::restore(&c2, &who, &path))
         .await
         .map_err(|e| AppError::Other(e.to_string()))??;
+    // The restored copy's folder and sheet may be in the Drive trash or in another Google
+    // account: check them now (switching if needed), so the answer says where everything goes.
+    let connected = crate::google::connected(&core);
+    let google = if connected {
+        match crate::drive_sync::provision(&core).await {
+            Ok(g) => Some(g),
+            Err(e) => {
+                tracing::warn!("checking Google after the restore: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     core.emit("all", None);
-    Ok(Json(json!(m)))
+    Ok(Json(json!({"manifest": m, "connected": connected, "google": google})))
 }
 
 async fn backup_restore(State(core): S, me: Me, _l: Local, Path(name): Path<String>) -> J {
@@ -723,7 +721,7 @@ async fn diagnostics(State(core): S, me: Me) -> J {
         "database": {"integrity": integrity, "schema": version, "expected": crate::db::schema_version()},
         "secret_store": core.secret_store,
         "internet": online,
-        "google": {"connected": crate::google::connected(&core), "spreadsheet": !g.spreadsheet_id.is_empty(), "folders": !g.root_folder_id.is_empty(), "last_error": g.last_error, "last_sync_at": g.last_sync_at},
+        "google": {"connected": crate::google::connected(&core), "spreadsheet": !g.spreadsheet_id.is_empty(), "folders": !g.root_folder_id.is_empty(), "last_error": g.last_error, "notice": g.notice, "last_sync_at": g.last_sync_at},
         "sync": sync,
         "network": core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "ocr": crate::scan::ocr_available(),

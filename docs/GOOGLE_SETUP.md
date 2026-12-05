@@ -48,6 +48,10 @@ Settings → Google (or the setup wizard):
    Google Cloud project's** sign-in client, so keep using the same client file; a client from a
    different project can't see the old folder and makes a new one. After an Erase, the old sheet
    rows and vehicle folders are still there: delete them in Google if those cars are gone.
+   **Don't trash the folder in use** (step 3 links it). If it or its sheet ends up in the Drive
+   trash, the app moves to another "Surratt Auto Inventory" folder it made (or makes a new one),
+   sends everything there and says so in Settings → Google; the website then needs pointing at
+   that sheet.
 3. **Test** (Drive folders, sheet) writes and reads without changing any vehicle row. **Create
    folders** / **Check folders** / **Create sheet** are there in case step 2 couldn't finish (for
    example, an API wasn't turned on yet); they too reuse what exists. The folder name in Settings

@@ -395,7 +395,7 @@ const Ext = ({ href, children }: { href: string; children: ReactNode }) => (
 type GoogleS = {
   connected: boolean;
   client: { client_id: string; source: string } | null;
-  settings: { account_email: string; connected_at: string; root_folder_id: string; root_folder_name: string; spreadsheet_id: string; spreadsheet_name: string; sheet_title: string; last_sync_at: string; last_error: string };
+  settings: { account_email: string; connected_at: string; root_folder_id: string; root_folder_name: string; spreadsheet_id: string; spreadsheet_name: string; sheet_title: string; last_sync_at: string; last_error: string; notice: string };
   scopes: string[];
 };
 type Preview = { headers: string[]; mapping: [string, string][]; missing_columns: string[]; unmapped_columns: string[]; sample_rows: string[][]; row_count: number; changes: [string, string, string, string][] };
@@ -578,6 +578,14 @@ export function GoogleSection() {
             {result.sheet && <Badge tone={result.sheet.ok ? "green" : "red"}>{result.sheet.message}</Badge>}
           </div>
           {s.last_error && <Notice tone="danger">Last problem: {s.last_error}</Notice>}
+          {s.notice && (
+            <Notice tone="warn">
+              {s.notice}{" "}
+              <a className="underline" target="_blank" rel="noreferrer" href={`https://docs.google.com/spreadsheets/d/${s.spreadsheet_id}/edit`}>Open the sheet <ExternalLink className="inline size-3" /></a>{" "}
+              <a className="underline" target="_blank" rel="noreferrer" href={`https://drive.google.com/drive/folders/${s.root_folder_id}`}>Open the folder <ExternalLink className="inline size-3" /></a>{" "}
+              <Button size="sm" busy={busy === "notice"} onClick={() => run("notice", () => post("/api/google/notice/dismiss", {}))}>OK</Button>
+            </Notice>
+          )}
         </div>,
       )}
       {mapping && <MappingDialog onClose={() => setMapping(false)} />}

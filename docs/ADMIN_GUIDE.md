@@ -92,10 +92,24 @@ changed form is stored as *pending* and is used only after an administrator appr
 
 Settings → Updates → Check. Installing makes a backup first, then installs and restarts. Updates
 come from this repository's GitHub Releases and are installed only if signed with the app's update
-key. On Fedora, install the newer RPM over the installed one instead
-(`sudo dnf install ./…x86_64.rpm`, no remove first): the in-app update uses `rpm -U`, which current
-Fedora refuses for packages without a GPG signature. That keeps all data; removing the app first
-starts fresh.
+key. On Fedora (from 0.3.2) the update asks for the computer's administrator password and installs
+the new RPM over the old one, keeping all data. Updating by hand works too: install the newer RPM
+over the installed one (`sudo dnf install ./…x86_64.rpm`), **without removing the old one first**.
+
+Removing the app and installing it again starts fresh (empty inventory, no Google sign-in), but
+nothing is lost: the earlier data is kept as a `before-reinstall-….zip` in Backups. Restore it there
+to get everything back. If that backup couldn't be made, the earlier data folder is left as it was
+beside the new one (`~/.local/share/com.surrattauto.inventory.removed-…`) and the log says so.
+
+## The Drive folder or sheet goes missing
+
+Don't trash the "Surratt Auto Inventory" folder the app uses (Settings → Google → step 3 links
+it), and before deleting any copy, check which sheet the website's collection reads. If the folder
+or sheet in use is in the Drive trash or can't be reached with this Google account (for example
+after restoring a backup from another account), the app notices before its next sync, moves to
+another "Surratt Auto Inventory" folder it made (or makes one), sends every photo and website row
+there, and shows a notice in Settings → Google with links. If the website read the old sheet,
+point it at the new one. Restoring a backup also shows which sheet and folder it now writes to.
 
 ## Import and export
 

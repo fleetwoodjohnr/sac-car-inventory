@@ -1,20 +1,20 @@
 # Test report
 
-Last run: 2026-12-05 (0.3.1), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+Last run: 2026-12-05 (0.3.2), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
 (CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
 
 | Suite | Result | Covers |
 | --- | --- | --- |
-| `cargo test -p sac-core` | 90 passed (+1 live NHTSA check, run by hand) | below |
+| `cargo test -p sac-core` | 91 passed (+1 live NHTSA check, run by hand) | below |
 | `npm test` (vitest) | 7 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting, matching import photos to vehicles |
 | `node --test scripts/release-manifest.test.mjs` | 3 passed | signature verification (tampered bytes, wrong version, bad key), all four packages required, URL/name normalization, release notes |
 | `npm run e2e` (Playwright, Linux) | passed | real server + real UI, below |
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (90 tests)
+### Backend (91 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
@@ -62,6 +62,11 @@ Last run: 2026-12-05 (0.3.1), locally on Fedora 45 (x86_64), Rust stable, Node 2
   checking the same tree doesn't reset vehicles' Drive folders; a restored copy whose folder and
   sheet this Google account can't see (404) makes its own; only a 404 counts as gone, an outage
   is an error; a Drive/Sheets API that isn't turned on is reported as such.
+- **Restoring into the Drive trash** (through the real restore endpoint, fake Drive): a backup
+  whose folder tree and sheet are in the trash is restored; the app moves to the other usable tree
+  and sheet, answers with their names and a notice, starts every vehicle's Drive folder over,
+  re-uploads its photos (the old links die with the trashed folder) and queues its row; a sync pass then checks the (now usable) target without switching again, and no
+  request ever reaches the trashed sheet. Without the fix the restored copy kept the trashed ids.
 - **Network**: addresses leave out the standard ports; the 0.2.0 migration moves only the old
   8080/8443 defaults to 80/443.
 - **HTTP**: rate-limit give-up, no retry on 4xx, offline reported as offline, plain http refused
@@ -81,7 +86,9 @@ Last run: 2026-12-05 (0.3.1), locally on Fedora 45 (x86_64), Rust stable, Node 2
   formula-injection-safe
   export; backup → restore round trip with photos, damaged backups refused; "Erase everything"
   empties the database, photos and Google sign-in but keeps the logs; a Fedora reinstall (new
-  install id) deletes the old data while updates keep it; migrations from
+  install id) starts empty with the earlier data (database and photos) as a `before-reinstall`
+  backup that restores, or, if no backup can be made (a damaged database), the old folder kept
+  beside it untouched, while updates keep the data; migrations from
   empty, newer databases refused; secrets redacted from logs.
 
 ### End-to-end walk (`e2e/run.mjs`)
@@ -129,7 +136,7 @@ refused to publish without the two Windows packages.
 | Live NHTSA decoding | Tests use recorded answers; one live lookup was done by hand through the running server (1HGCM82633A004352 → 2003 Honda Accord EX-V6 coupe, HTTP 200) | Decode a known VIN in VIN Lookups |
 | Phone camera scanning | Needs a phone trusting the app's certificate | Settings → Phones & network, then Add vehicle → Scan on the phone |
 | Windows build, installers, firewall prompt | Nothing has been compiled for Windows yet: a local cross-compile stopped at `ring`'s C code (no `clang-cl` on this machine). Unix-only calls are behind `#[cfg(unix)]`. The first Windows compile is the CI/Release workflow | Run the Release workflow by hand; install on the dealership PC |
-| Updating an installed copy | Needs two published releases | Install 0.1.0, publish 0.1.1, Settings → Updates |
+| Updating an installed copy (Fedora) | The in-app update runs `pkexec rpm -U`; until 0.3.1 Fedora 45's rpm 6 refused it ("does not verify: no signature", seen in the dealership PC's journal). From 0.3.2 the app runs `rpm -U --define "_pkgverify_level digest"` itself. Checked in a `fedora:45` container with the real 0.3.0 and 0.3.1 RPMs: plain `rpm -U` refused, the new command updated 0.3.0 → 0.3.1 keeping the install id (data kept), and a package with one changed byte was refused (digest BAD). The password prompt in the desktop app isn't tested | Update 0.3.2 → the next release from Settings → Updates |
 | Desktop window: tray, autostart, PDFs in the system viewer, downloads (exports, backups) saved to Downloads | The e2e walk uses Chromium, not the desktop webview (WebKitGTK / WebView2); these paths are code, not driven by a test | Install; close the window (stays in tray); Buyer's Guide → Open to print; Inventory → CSV (lands in Downloads, folder opens) |
 
 ## Known limits

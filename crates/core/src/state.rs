@@ -70,27 +70,61 @@ impl Paths {
 /// Where the Fedora package writes its install id (see linux/allow-phones.sh).
 pub const INSTALL_ID: &str = "/var/lib/com.surrattauto.inventory/install-id";
 
-/// The RPM writes a new install id when the package is installed, not when it's updated. Data
-/// an earlier, since removed install left in `root` is deleted, so removing the app and
-/// installing it again starts fresh (as the Windows uninstaller does). An id starting `kept-`
-/// marks an update from a copy without install ids, whose data stays. Call before anything opens
-/// the folder. Returns whether old data was deleted.
-pub fn fresh_after_reinstall(stamp: &Path, root: &Path) -> bool {
+/// What [`fresh_after_reinstall`] did with an earlier install's data.
+#[derive(Debug, PartialEq)]
+pub enum Reinstalled {
+    /// Same install, an update, or nothing there: the data stays.
+    No,
+    /// Started fresh; the earlier data is this backup in the new Backups folder.
+    BackedUp(PathBuf),
+    /// Started fresh, but no backup could be made: the earlier folder is kept here as it was.
+    KeptAt(PathBuf),
+}
+
+/// The RPM writes a new install id when the package is installed, not when it's updated. An
+/// earlier, since removed install's data in `root` is set aside, so removing the app and installing
+/// it again starts fresh (as the Windows uninstaller does), but never deleted without a copy: it
+/// becomes a `before-reinstall-….zip` in the new Backups list, or, if that can't be made, stays in
+/// a `….removed-…` folder beside `root`. An id starting `kept-` marks an update from a copy without
+/// install ids, whose data stays. Call before anything opens the folder.
+pub fn fresh_after_reinstall(stamp: &Path, root: &Path) -> Reinstalled {
     let Some(id) = std::fs::read_to_string(stamp).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-        return false;
+        return Reinstalled::No;
     };
     let mine = root.join("install-id");
     let ours = std::fs::read_to_string(&mine).ok().map(|s| s.trim().to_string());
     if ours.as_deref() == Some(id.as_str()) {
-        return false;
+        return Reinstalled::No;
     }
     let reinstalled = Paths::new(root.to_path_buf()).db().exists() && (ours.is_some() || !id.starts_with("kept-"));
-    // Keep the old id if deleting fails, so the next start tries again.
-    if reinstalled && std::fs::remove_dir_all(root).is_err() {
-        return false;
+    let mut done = Reinstalled::No;
+    if reinstalled {
+        let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
+        let mut aside = root.as_os_str().to_owned();
+        aside.push(format!(".removed-{ts}"));
+        let aside = PathBuf::from(aside);
+        // Keep the old id if this fails, so the next start tries again.
+        if std::fs::rename(root, &aside).is_err() {
+            return Reinstalled::No;
+        }
+        let zip = root.join("backups").join(format!("before-reinstall-{ts}.zip"));
+        let old = Paths::new(aside.clone());
+        let made = Connection::open(old.db())
+            .map_err(AppError::from)
+            .and_then(|conn| crate::backup::create_at(&conn, &old, &zip, "before-reinstall").map(|_| ()));
+        done = match made {
+            Ok(()) => {
+                let _ = std::fs::remove_dir_all(&aside);
+                Reinstalled::BackedUp(zip)
+            }
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(root.join("backups"));
+                Reinstalled::KeptAt(aside)
+            }
+        };
     }
     let _ = std::fs::create_dir_all(root).and_then(|()| std::fs::write(&mine, &id));
-    reinstalled
+    done
 }
 
 /// $SAC_DATA_DIR wins (tests, portable installs), else the platform dir.
@@ -413,42 +447,68 @@ mod tests {
     }
 
     #[test]
-    fn reinstall_deletes_old_data_but_updates_keep_it() {
+    fn reinstall_starts_fresh_with_a_backup_but_updates_keep_data() {
         let dir = tempfile::tempdir().unwrap();
         let (stamp, root) = (dir.path().join("install-id"), dir.path().join("app"));
+        // A real data folder: a database with a vehicle, and a photo.
         let with_data = |id: Option<&str>| {
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::write(root.join("inventory.db"), b"db").unwrap();
+            for e in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                if e.file_name() != "install-id" {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+            let core = Core::open(Paths::new(root.clone()), Arc::new(NoHost)).unwrap();
+            let who = crate::audit::Actor::system();
+            core.tx(|c| crate::vehicles::create(c, &who, &crate::vehicles::Input { make: Some("Honda".into()), ..Default::default() }))
+                .unwrap();
+            drop(core);
+            std::fs::create_dir_all(root.join("photos/v")).unwrap();
+            std::fs::write(root.join("photos/v/x.jpg"), b"jpeg").unwrap();
             if let Some(id) = id {
                 std::fs::write(root.join("install-id"), id).unwrap();
             }
         };
         let id = |s: &str| std::fs::write(&stamp, s).unwrap();
+        let siblings =
+            || std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".removed-")).count();
 
         // No package id (AppImage, Windows): nothing happens.
         with_data(None);
-        assert!(!fresh_after_reinstall(&stamp, &root));
+        assert_eq!(fresh_after_reinstall(&stamp, &root), Reinstalled::No);
         assert!(!root.join("install-id").exists());
         // Same install: kept.
         id("a\n");
         with_data(Some("a"));
-        assert!(!fresh_after_reinstall(&stamp, &root));
+        assert_eq!(fresh_after_reinstall(&stamp, &root), Reinstalled::No);
         assert!(root.join("inventory.db").exists());
         // An update from a copy without install ids: kept, and adopts the id.
         id("kept-b");
         with_data(None);
-        assert!(!fresh_after_reinstall(&stamp, &root));
+        assert_eq!(fresh_after_reinstall(&stamp, &root), Reinstalled::No);
         assert!(root.join("inventory.db").exists());
         assert_eq!(std::fs::read_to_string(root.join("install-id")).unwrap(), "kept-b");
-        // Removed and installed again: deleted, an empty folder with the new id.
+        // Removed and installed again: a fresh folder whose Backups hold everything from before.
         id("c");
-        assert!(fresh_after_reinstall(&stamp, &root));
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        let Reinstalled::BackedUp(zip) = fresh_after_reinstall(&stamp, &root) else { panic!("no backup") };
+        assert!(zip.starts_with(root.join("backups")) && zip.file_name().unwrap().to_string_lossy().starts_with("before-reinstall-"));
+        assert!(!root.join("inventory.db").exists() && !root.join("photos").exists());
         assert_eq!(std::fs::read_to_string(root.join("install-id")).unwrap(), "c");
-        // Installed fresh over data from a copy without install ids: deleted too.
+        let m = crate::backup::read_manifest(&zip).unwrap();
+        assert!(m.files.iter().any(|f| f.path == "photos/v/x.jpg") && m.reason == "before-reinstall");
+        assert_eq!(siblings(), 0, "the copy is in the backup, the old folder is gone");
+        let back = Core::open(Paths::new(dir.path().join("restored")), Arc::new(NoHost)).unwrap();
+        back.restore(&zip).unwrap();
+        assert_eq!(back.read(|c| Ok(c.query_row("SELECT make FROM vehicles", [], |r| r.get::<_, String>(0))?)).unwrap(), "Honda");
+        // Installed fresh over data from a copy without install ids: backed up too.
         with_data(None);
-        assert!(fresh_after_reinstall(&stamp, &root));
+        assert!(matches!(fresh_after_reinstall(&stamp, &root), Reinstalled::BackedUp(_)));
         assert!(!root.join("inventory.db").exists());
+        // No backup possible (a damaged database): the old folder is kept beside, untouched.
+        with_data(Some("d"));
+        std::fs::write(root.join("inventory.db"), b"not a database").unwrap();
+        id("e");
+        let Reinstalled::KeptAt(aside) = fresh_after_reinstall(&stamp, &root) else { panic!("should keep the folder") };
+        assert_eq!(std::fs::read(aside.join("photos/v/x.jpg")).unwrap(), b"jpeg");
+        assert!(!root.join("backups").exists() && !root.join("inventory.db").exists());
     }
 }

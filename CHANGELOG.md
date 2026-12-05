@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.3.2] - 2026-12-05
+
+- **In-app updates install on Fedora.** Fedora 45 refuses packages without a GPG signature when
+  installed the way the updater did it, so every in-app update failed. The app now installs the
+  update itself after checking it against its own update key, asking for the administrator
+  password. Updating from 0.3.1 to 0.3.2 still has to be done by hand once:
+  `sudo dnf install ./…0.3.2…rpm` over the installed copy, without removing it first.
+- **Removing and reinstalling no longer loses the inventory.** It still starts empty, but the
+  earlier data (database, photos, documents) is kept as a `before-reinstall-….zip` in Backups,
+  ready to restore. If that backup can't be made, the old data folder is left beside the new one.
+- **A restored backup never syncs into the Drive trash.** Before each sync, and right after a
+  restore, the app checks that its Drive folder and website sheet still exist outside the trash
+  for this Google account. If not, it moves to another "Surratt Auto Inventory" folder it made
+  (or makes one), sends every photo and website row there, and shows a notice in Settings →
+  Google with links. Before, a restored copy kept writing into a trashed sheet (Google accepts
+  that silently), so the sync looked fine but the sheet people looked at stayed empty.
+- Restoring a backup now says which sheet and folder the restored copy writes to, or that Google
+  needs signing in first.
+
 ## [0.3.1] - 2026-12-05
 
 - **Updating from 0.3.0 updates the inventory you already have**, on the first start, with no

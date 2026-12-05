@@ -89,8 +89,8 @@ Windows: Settings → Apps. **Delete the application data** is ticked, so the ne
 fresh; untick it to keep the inventory. Updates installed from inside the app never remove data.
 
 Fedora: `sudo dnf remove surratt-auto-inventory-manager` (it also closes the app if it's still
-in the tray). Installing it again starts fresh: the first start deletes the earlier data, backups
-included, and forgets the old Google sign-in. To keep the inventory, download a backup first
-(Backups → Back up now → Download) and restore it after installing. To update instead, install the newer RPM
-over the installed one without removing it (`sudo dnf install ./…x86_64.rpm`): that keeps
-everything. The AppImage keeps its data; use **Erase everything…** (above) to start over.
+in the tray). Installing it again starts fresh and forgets the old Google sign-in, but keeps the
+earlier data as a `before-reinstall-….zip` in Backups: restore it there to get everything back.
+To update instead, use Settings → Updates, or install the newer RPM over the installed one without
+removing it (`sudo dnf install ./…x86_64.rpm`): that keeps everything. The AppImage keeps its
+data; use **Erase everything…** (above) to start over.

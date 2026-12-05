@@ -125,6 +125,7 @@ function Finish() {
         <li>Bring in current inventory with Inventory → Import: a spreadsheet (a download of the current website sheet works), a folder or zip with photos, or a web page.</li>
         <li>When the inventory sheet looks right, point the website's collection at it (docs/BOLT_ON.md).</li>
         <li>Backups run automatically; you can also make one in Backups.</li>
+        <li>Reinstalled the app, or moving from another computer? Restore your inventory in Backups: the data from before a reinstall is listed there as "before-reinstall".</li>
       </ul>
       <ErrorBox error={err} />
       <Button variant="primary" onClick={done}>Start using the app</Button>

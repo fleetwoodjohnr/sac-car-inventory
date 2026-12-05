@@ -14,6 +14,64 @@ use std::time::Duration;
 
 pub const ROOT_NAME: &str = "Surratt Auto Inventory";
 
+/// Make sure there is exactly one Drive folder tree and one website sheet: keep the ones in use
+/// while they're still there (not in the Drive trash, reachable with this Google account), else
+/// reuse the ones this app made before (a fresh start, a reinstall, a restore), else create them.
+/// Moving away from a folder or sheet that was in use re-sends everything there and leaves a
+/// notice for Settings → Google. Runs after sign-in, from the Create/Check buttons, after a
+/// restore, and when a sync pass finds the folder or sheet gone.
+pub async fn provision(core: &Arc<Core>) -> AppResult<settings::Google> {
+    let _one = core.google.provisioning.lock().await;
+    let before = core.read(settings::google)?;
+    let root = if google::usable(core, &before.root_folder_id).await? {
+        Some(before.root_folder_id.clone())
+    } else {
+        google::find_file(core, ROOT_NAME, google::FOLDER_MIME, None).await?
+    };
+    setup_folders(core, ROOT_NAME, root.as_deref()).await?;
+    let g = core.read(settings::google)?;
+    if !google::usable(core, &g.spreadsheet_id).await? {
+        let found = google::find_file(core, crate::publish::SHEET_NAME, google::SHEET_MIME, Some(&g.root_folder_id)).await?;
+        let (g, what) = match found {
+            Some(id) => (crate::publish::select_sheet(core, &id, "Inventory").await?, "Using the existing inventory sheet"),
+            None => (crate::publish::create_inventory_sheet(core, crate::publish::SHEET_NAME).await?, "Created the inventory sheet"),
+        };
+        core.tx(|c| {
+            crate::audit::record(
+                c,
+                &crate::audit::Actor::system(),
+                "google.sheet_create",
+                None,
+                &format!("{what} “{}”", g.spreadsheet_name),
+                None,
+                None,
+            )
+        })?;
+    }
+    let after = core.read(settings::google)?;
+    let moved = |was: &str, now: &str| !was.is_empty() && was != now;
+    if moved(&before.root_folder_id, &after.root_folder_id) || moved(&before.spreadsheet_id, &after.spreadsheet_id) {
+        let notice = format!(
+            "The Google Drive folder or website sheet the app was using is in the Drive trash or can't be reached with this Google account, so the app now uses the folder “{}” and the sheet “{}”. Photos and website rows are being sent there. If your website reads the old sheet, point it at this one.",
+            after.root_folder_name, after.spreadsheet_name
+        );
+        core.tx(|c| {
+            let mut g = settings::google(c)?;
+            g.notice = notice.clone();
+            settings::save_google(c, &g)?;
+            crate::audit::record(c, &crate::audit::Actor::system(), "google.switched", None, &notice, None, None)?;
+            c.execute(
+                "INSERT INTO sync_history (id, job_id, kind, target_id, outcome, message, at) VALUES (?1, NULL, ?2, 'all', 'ok', ?3, ?4)",
+                params![db::new_id(), crate::sync::GOOGLE_CHECK, notice, db::now()],
+            )?;
+            crate::sync::resync_all(c).map(|_| ())
+        })?;
+    }
+    core.sync_wake.notify_one();
+    core.emit("google", None);
+    core.read(settings::google)
+}
+
 /// Create (or find) the folder tree: <root>/Vehicles, /Backups, /Archived Vehicles. Moving to a
 /// different root re-uploads every vehicle's files there; checking the same root changes nothing.
 pub async fn setup_folders(core: &Core, root_name: &str, existing_root: Option<&str>) -> AppResult<settings::Google> {
