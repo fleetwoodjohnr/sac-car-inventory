@@ -30,14 +30,16 @@ also lists every signed-in device, with a Sign out button.
   it runs.
 - Saving a vehicle sends it to Google straight away (Settings → Application → "Send each change
   to Google as soon as it's saved"): its Drive folder and photos, its website row if it's listed,
-  and the **All inventory** tab.
-- **All inventory** is a second tab in the website spreadsheet, rewritten by the app after
-  changes: every vehicle that isn't deleted (drafts, sold and archived ones too), with everything
-  the app knows about it: the vehicle details, website status, descriptions and features, photo
-  count and photo links, dates, its web page and Drive folder, NHTSA's recall count, recall
-  campaign numbers and overall safety rating, then one **NHTSA …** column for every value the
-  VIN decode returned. Costs, sold price, profit and notes are never written there. Don't edit it by hand: the next change overwrites it. If the spreadsheet is shared
-  "anyone with the link" for the website, this tab is readable the same way.
+  and the NHTSA sheet.
+- The **website sheet** has one tab, "Inventory": a row for each car on the website with every
+  detail (the website's columns, 20 photos, then doors, condition, vehicle type, features, short
+  description, promo text, photo count, date added and page link). Costs, sold price, profit and
+  notes are never written there.
+- The **NHTSA sheet** ("Surratt Auto Inventory (NHTSA)", private, in the same Drive folder; link in
+  Settings → Google) lists every vehicle that isn't deleted (drafts, sold and archived too): recall
+  count, campaign numbers, one line per recall, overall/front/side/rollover ratings, when it was
+  checked, then one **NHTSA …** column for every value the VIN decode returned. The website doesn't
+  read it. Don't edit either sheet by hand: the next change overwrites the app's cells.
 - **Full sync** (Settings → Application, daily at 3:00 AM by default) sends everything again,
   in case something was changed in Google by hand. Rows that are already right aren't rewritten,
   so "Verified live" stays. If the computer is off at that time, it runs when the app next starts.

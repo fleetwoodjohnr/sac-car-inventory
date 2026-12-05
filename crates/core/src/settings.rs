@@ -46,7 +46,7 @@ pub struct App {
     pub auto_server: bool,
     /// Send each change to Google as soon as it's saved.
     pub auto_sync: bool,
-    /// Send everything again and rewrite the "All inventory" tab.
+    /// Send everything again and rewrite the NHTSA sheet.
     pub sync_schedule: Schedule,
     pub sync_max_attempts: u32,
     pub backup_schedule: Schedule,
@@ -237,6 +237,9 @@ pub struct Google {
     pub last_error: String,
     /// Set when the app had to move to another folder or sheet; shown in Settings → Google.
     pub notice: String,
+    /// The private NHTSA spreadsheet (recalls, safety ratings, VIN decode for every vehicle).
+    pub nhtsa_spreadsheet_id: String,
+    pub nhtsa_spreadsheet_name: String,
 }
 
 pub fn dealership(conn: &Connection) -> AppResult<Dealership> {

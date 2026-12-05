@@ -174,7 +174,7 @@ function AppSection() {
       )}
       <section>
         <h3 className="mb-1 font-semibold">Sync</h3>
-        <Check label="Send each change to Google as soon as it's saved" hint="Vehicle folders and photos in Drive, the website sheet, and the “All inventory” tab listing every vehicle." checked={a.auto_sync} onChange={(v) => set({ auto_sync: v })} />
+        <Check label="Send each change to Google as soon as it's saved" hint="Vehicle folders and photos in Drive, the website sheet, and the NHTSA sheet listing every vehicle's recalls and safety data." checked={a.auto_sync} onChange={(v) => set({ auto_sync: v })} />
         <ScheduleInput label="Full sync with Google" value={a.sync_schedule} onChange={(v) => set({ sync_schedule: v })} hint="Sends everything again, in case something was changed in Google by hand. With the box above off, this is the only time changes are sent." />
         <div className="mt-2 grid gap-3 sm:grid-cols-3">
           <TextInput label="Give up after this many tries" inputMode="numeric" value={String(a.sync_max_attempts)} onChange={(v) => set({ sync_max_attempts: num(v) })} hint="Changes are sent right away; failures are retried with growing waits." />
@@ -395,7 +395,7 @@ const Ext = ({ href, children }: { href: string; children: ReactNode }) => (
 type GoogleS = {
   connected: boolean;
   client: { client_id: string; source: string } | null;
-  settings: { account_email: string; connected_at: string; root_folder_id: string; root_folder_name: string; spreadsheet_id: string; spreadsheet_name: string; sheet_title: string; last_sync_at: string; last_error: string; notice: string };
+  settings: { account_email: string; connected_at: string; root_folder_id: string; root_folder_name: string; spreadsheet_id: string; spreadsheet_name: string; sheet_title: string; last_sync_at: string; last_error: string; notice: string; nhtsa_spreadsheet_id: string; nhtsa_spreadsheet_name: string };
   scopes: string[];
 };
 type Preview = { headers: string[]; mapping: [string, string][]; missing_columns: string[]; unmapped_columns: string[]; sample_rows: string[][]; row_count: number; changes: [string, string, string, string][] };
@@ -564,10 +564,17 @@ export function GoogleSection() {
         <div className="flex flex-col gap-2">
           {s.spreadsheet_id ? (
             <p>
-              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://docs.google.com/spreadsheets/d/${s.spreadsheet_id}/edit`}>{s.spreadsheet_name || "Inventory sheet"} <ExternalLink className="inline size-3" /></a>, tab “{s.sheet_title}”. Point the PitStop / BOLT ON collection at this sheet.
+              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://docs.google.com/spreadsheets/d/${s.spreadsheet_id}/edit`}>{s.spreadsheet_name || "Inventory sheet"} <ExternalLink className="inline size-3" /></a>, tab “{s.sheet_title}”, with every detail of each car on the website. Point the PitStop / BOLT ON collection at this sheet.
             </p>
           ) : (
             <p className="text-text-2">Made for you when you sign in, with the website's columns. You then point the website's collection at it (see docs/BOLT_ON.md).</p>
+          )}
+          {s.nhtsa_spreadsheet_id && (
+            <p className="text-text-2">
+              NHTSA recalls and safety data for every vehicle:{" "}
+              <a className="text-accent-ink underline" target="_blank" rel="noreferrer" href={`https://docs.google.com/spreadsheets/d/${s.nhtsa_spreadsheet_id}/edit`}>{s.nhtsa_spreadsheet_name} <ExternalLink className="inline size-3" /></a>{" "}
+              (private; the website doesn't read it).
+            </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             {!s.spreadsheet_id && <Button size="sm" disabled={!d.connected} busy={busy === "sheet"} onClick={() => run("sheet", () => post("/api/google/sheet", {}), "Sheet created")}><FileSpreadsheet className="size-3.5" /> Create sheet</Button>}

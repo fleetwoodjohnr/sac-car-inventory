@@ -1,6 +1,6 @@
 # Test report
 
-Last run: 2026-12-05 (0.3.2), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+Last run: 2026-12-05 (0.3.3), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
 (CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
@@ -29,17 +29,22 @@ Last run: 2026-12-05 (0.3.2), locally on Fedora 45 (x86_64), Rust stable, Node 2
   vehicle whose photos aren't online, never sends a private value (costs, notes), and sets
   "Awaiting website refresh" / "Unpublished"; a row that already matches isn't rewritten and
   stays "Verified live"; header matching; preview.
-- **All inventory tab**: against a fake Sheets API, the tab is added once (after the website
-  tab), lists every vehicle including drafts with every NHTSA decode value as its own column
-  (main values first) plus recall count, campaigns and safety rating, never touches the website
-  tab, and never sends a cost or note.
+- **NHTSA sheet**: against a fake Drive and Sheets API, the first run makes "Surratt Auto
+  Inventory (NHTSA)" in the inventory folder and deletes only the website spreadsheet's old "All
+  inventory" tab; it lists every vehicle including drafts with recall count, campaigns, one line
+  per recall, overall/front/side/rollover ratings (driver-side scores for older cars), the check
+  date and every NHTSA decode value as its own column (main values first); no cost or note is
+  ever sent; the next run reuses the same spreadsheet and leaves the website spreadsheet alone.
+- **One Inventory tab**: the template is 49 columns (the website's 26 in place, Photo7…Photo20,
+  then doors, condition, vehicle type, features, short description, promo text, photo count, date
+  added, page link); a 0.3.0-shaped sheet gets the 23 missing columns appended in one batch and
+  filled; updating a database with a saved mapping adds the 9 detail columns to it.
 - **20 photos**: the template keeps the website's 26 columns in place and adds Photo7…Photo20
-  after them; a sheet made by 0.3.0 gets the 14 columns appended on its first sync and photo 7
-  lands in Photo7; a new sheet is made 40 columns wide.
+  after them; photo 7 lands in Photo7; a new sheet is made 49 columns wide.
 - **Updating from 0.3.0** (a version-2 database with a decoded, listed vehicle that has a Drive
   folder and a saved column mapping): the migration re-reads the decode from NHTSA's stored
   answer (adding the values 0.3.0 left out), maps Photo7…Photo20, and queues the folder rename,
-  the recall lookup, the website row and the All inventory tab, all due at once; specifications
+  the recall lookup, the website row and the NHTSA sheet, all due at once; specifications
   someone had checked stay checked; a new database queues nothing. Also checked by hand against a
   copy of a real 0.3.0 data folder (4 vehicles, 2 with checked specifications): integrity ok, 24
   NHTSA values added, both stay checked, 13 jobs queued, a pre-update backup made.
@@ -51,7 +56,7 @@ Last run: 2026-12-05 (0.3.2), locally on Fedora 45 (x86_64), Rust stable, Node 2
 - **Drive folders**: vehicle folders are named `SA1001 2019 Nissan Sentra` (stock number alone
   without a year/make/model).
 - **Sync queue**: jobs coalesce to one per vehicle, retry with growing capped waits, and website
-  listing jobs can't be cancelled; the scheduled full sync queues the tab and is remembered.
+  listing jobs can't be cancelled; the scheduled full sync queues the NHTSA sheet and is remembered.
   Schedules (every few hours, daily, weekly) come due at the right time, catch up after the
   computer was off, and reject impossible times; checked in a fixed time zone. (Jobs are database rows, so they outlast a restart; there is no
   separate restart test.)

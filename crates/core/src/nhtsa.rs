@@ -79,7 +79,7 @@ pub async fn refresh(core: &Arc<Core>, vehicle_id: &str) -> AppResult<Outcome> {
              ON CONFLICT(vehicle_id) DO UPDATE SET recalls = excluded.recalls, ratings = excluded.ratings, fetched_at = excluded.fetched_at",
             params![vehicle_id, Value::Array(recalls).to_string(), Value::Array(ratings).to_string(), db::now()],
         )?;
-        crate::sync::enqueue(c, crate::sync::ALL_TAB, "all")
+        crate::sync::enqueue(c, crate::sync::NHTSA_SHEET, "all")
     })?;
     core.emit("vehicles", Some(vehicle_id));
     Ok(Outcome::Done(msg))

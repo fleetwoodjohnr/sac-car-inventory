@@ -2,7 +2,20 @@
 
 The dealership website's inventory page reads a Google Sheet through a PitStop/Duda dynamic
 collection (`sac-car-inventory`) and draws it with the inventory widget. The app writes that
-sheet. Nothing on the website itself changes.
+sheet.
+
+## The inventory widget
+
+[website/pitstop-inventory-widget.html](../website/pitstop-inventory-widget.html) is the widget
+(v4.3): paste the whole file into **one** PitStop HTML widget on the inventory page, replacing
+any older copy. It reads the collection, shows only rows whose `Status` is "Available", and shows
+up to 20 photos per car (MainPhoto, Photo2…Photo20, or a `Gallery` column). Settings are in its
+`CONFIG` line (collection name, phone number, finance link). Add `?sacdebug=1` to the page address
+to see a diagnostics box listing the fields PitStop passes in.
+
+PitStop (Duda) Google Sheets collections read **only the first tab**, at most **100 columns**,
+and skip a column that's empty in the first 10 rows. After the app adds columns, refresh the
+collection in PitStop → CMS → Collections so it picks them up.
 
 ## Switching the website to the app's sheet
 
@@ -24,7 +37,9 @@ Fixed by the production widget. The app writes these, in this order
 `PageSlug, VIN, Year, Make, Model, Trim, Title, Price, Mileage, StockNumber, BodyStyle, Engine,
 Transmission, Drivetrain, FuelType, ExteriorColor, InteriorColor, Description, MainPhoto, Photo2,
 Photo3, Photo4, Photo5, Photo6, Status, ImagePreview`, then (since 0.3.1)
-`Photo7, Photo8, … Photo20`.
+`Photo7, Photo8, … Photo20`, then (since 0.3.3) the rest of each car's details:
+`Doors, Condition, VehicleType, Features, ShortDescription, PromoText, PhotoCount, DateAdded,
+PageLink`. 49 columns, one tab ("Inventory"), well under PitStop's 100.
 
 The first 26 columns are the production widget's and never move. Photo7…Photo20 come after
 them; a sheet made by an earlier version gets them added at the end on its first sync. **The
@@ -50,9 +65,10 @@ What the widget does with them, and what the app does about it:
   rows deleted. Other columns, formatting and rows the app didn't write are left alone.
 - People can still edit the sheet, but the app overwrites its own columns on the next sync of
   that vehicle. Make changes in the app.
-- The app also keeps a second tab, **All inventory**, listing every vehicle for staff (no costs
-  or notes). It never touches the "Inventory" tab's rows. After the first sync with 0.3.0, check
-  that the website still shows the inventory, since how PitStop chooses its tab hasn't been confirmed.
+- The website spreadsheet has one tab. NHTSA's data (recalls, safety ratings and every VIN decode
+  value, for every vehicle) is in a separate, private spreadsheet, "Surratt Auto Inventory
+  (NHTSA)", in the same Drive folder; the website doesn't read it. Updating to 0.3.3 removes the
+  old "All inventory" tab from the website spreadsheet.
 
 ## How quickly the website changes
 

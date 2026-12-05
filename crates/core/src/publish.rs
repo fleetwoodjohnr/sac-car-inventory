@@ -51,6 +51,8 @@ pub const PUBLIC_FIELDS: &[(&str, &str)] = &[
     ("exterior_color", "Exterior color"),
     ("interior_color", "Interior color"),
     ("doors", "Doors"),
+    ("condition", "Condition"),
+    ("vehicle_type", "Vehicle type"),
     ("description", "Description (with features)"),
     ("short_description", "Short description"),
     ("features", "Features"),
@@ -75,6 +77,7 @@ pub const PUBLIC_FIELDS: &[(&str, &str)] = &[
     ("photo_18", "Photo 18"),
     ("photo_19", "Photo 19"),
     ("photo_20", "Photo 20"),
+    ("photo_count", "Number of photos"),
     ("gallery", "All photos (one per line)"),
     ("image_preview", "Image preview (=IMAGE formula)"),
     ("status", "Status"),
@@ -126,6 +129,16 @@ pub const DEFAULT_MAPPING: &[(&str, &str)] = &[
     ("photo_18", "Photo18"),
     ("photo_19", "Photo19"),
     ("photo_20", "Photo20"),
+    // Added in 0.3.3: the rest of each car's details, so the one Inventory tab has everything.
+    ("doors", "Doors"),
+    ("condition", "Condition"),
+    ("vehicle_type", "VehicleType"),
+    ("features", "Features"),
+    ("short_description", "ShortDescription"),
+    ("promo_text", "PromoText"),
+    ("photo_count", "PhotoCount"),
+    ("date_added", "DateAdded"),
+    ("page_url", "PageLink"),
 ];
 
 pub fn template_headers() -> Vec<String> {
@@ -245,6 +258,8 @@ pub fn public_values(
     m.insert("exterior_color", t(&v.exterior_color));
     m.insert("interior_color", t(&v.interior_color));
     m.insert("doors", v.doors.map(|d| Cell::Number(d as f64)).unwrap_or(t("")));
+    m.insert("condition", t(&v.condition));
+    m.insert("vehicle_type", t(&v.vehicle_type));
     let base = if v.description.is_empty() { v.short_description.clone() } else { v.description.clone() };
     let desc = if features.is_empty() { base } else { format!("{base}\n\nFeatures: {}", features.join(", ")).trim().to_string() };
     m.insert("description", t(&desc));
@@ -277,6 +292,7 @@ pub fn public_values(
         m.insert(slot, t(photos.get(i).map(String::as_str).unwrap_or("")));
     }
     m.insert("gallery", t(&photos.join("\n")));
+    m.insert("photo_count", Cell::Number(photos.len() as f64));
     m.insert("image_preview", photos.first().map(|u| Cell::Formula(format!("=IMAGE(\"{}\")", u.replace('"', "")))).unwrap_or(t("")));
     m.insert("status", t(available_status));
     m.insert("page_url", t(page_url));
@@ -546,16 +562,18 @@ pub async fn reconcile(core: &Arc<Core>, ids: &[String]) -> AppResult<HashMap<St
     Ok(out)
 }
 
-pub const ALL_TAB_TITLE: &str = "All inventory";
+/// The private spreadsheet holding NHTSA's data for every vehicle. The website doesn't read it.
+pub const NHTSA_SHEET_NAME: &str = "Surratt Auto Inventory (NHTSA)";
+const NHTSA_TAB: &str = "NHTSA";
+/// The website spreadsheet's second tab before 0.3.3; everything is on the one Inventory tab now.
+const OLD_ALL_TAB: &str = "All inventory";
+/// Google Sheets holds at most 50,000 characters in a cell.
+const CELL_MAX: usize = 45_000;
 
-/// The "All inventory" tab: every vehicle (drafts, sold, unpublished) with everything the app
-/// knows about it, including NHTSA's decode, recalls and safety ratings. Never costs, prices
-/// paid or received, profit or notes: the spreadsheet may be readable by anyone with its link.
-fn all_tab_rows(conn: &Connection) -> AppResult<Vec<Vec<Cell>>> {
+/// Every vehicle that isn't deleted (drafts and sold ones too): its recalls and safety ratings,
+/// then one column for each value NHTSA's VIN decode returned. No prices, costs or notes.
+fn nhtsa_rows(conn: &Connection) -> AppResult<Vec<Vec<Cell>>> {
     let text = |s: &str| Cell::Text(s.to_string());
-    let num = |n: Option<f64>| n.map(Cell::Number).unwrap_or_else(|| text(""));
-    let date = |s: &str| text(s.get(..10).unwrap_or(s));
-    let w = settings::website(conn)?;
     let vehicles = crate::vehicles::all(conn)?;
     // Every NHTSA decode value, one column per key any vehicle has.
     let mut specs: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -580,38 +598,15 @@ fn all_tab_rows(conn: &Connection) -> AppResult<Vec<Vec<Cell>>> {
         "Make",
         "Model",
         "Trim",
-        "Title",
         "Status",
-        "Published",
-        "Website status",
-        "Price",
-        "Mileage",
-        "Condition",
-        "Exterior",
-        "Interior",
-        "Body",
-        "Vehicle type",
-        "Engine",
-        "Transmission",
-        "Drivetrain",
-        "Fuel",
-        "Doors",
-        "Features",
-        "Short description",
-        "Description",
-        "Promo text",
-        "Photos",
-        "Photo links",
-        "Days in stock",
-        "In stock since",
-        "Added",
-        "Updated",
-        "Sold",
-        "Page link",
-        "Drive folder",
         "Recalls",
         "Recall campaigns",
+        "Recall details",
         "Safety rating",
+        "Front crash",
+        "Side crash",
+        "Rollover",
+        "Checked",
     ]
     .iter()
     .map(|h| h.to_string())
@@ -620,55 +615,63 @@ fn all_tab_rows(conn: &Connection) -> AppResult<Vec<Vec<Cell>>> {
     let mut rows = vec![header.iter().map(|h| text(h)).collect::<Vec<_>>()];
     for v in &vehicles {
         let status = if v.archived_at.is_some() { "Archived".to_string() } else { capitalize(&v.status) };
-        let (urls, _, _) = photo_urls(conn, &v.id)?;
-        let listed = v.wants_listing();
-        let (recalls, campaigns, rating) = match crate::nhtsa::stored(conn, &v.id)? {
-            Some(n) => {
-                let (count, campaigns, rating) = crate::nhtsa::summary(&n);
-                (Cell::Number(count as f64), text(&campaigns), text(&rating))
-            }
-            None => (text(""), text(""), text("")),
-        };
         let mut row = vec![
             text(&v.stock_number),
             text(&v.vin),
-            num(v.year.map(|y| y as f64)),
+            v.year.map(|y| Cell::Number(y as f64)).unwrap_or_else(|| text("")),
             text(&v.make),
             text(&v.model),
             text(&v.trim),
-            text(&v.title),
             text(&status),
-            text(if v.published { "Yes" } else { "No" }),
-            text(&capitalize(&v.web_state.replace('_', " "))),
-            num(db::parse_money(v.asking_price.as_deref()).and_then(|d| d.to_string().parse().ok())),
-            num(v.mileage.map(|m| m as f64)),
-            text(&v.condition),
-            text(&v.exterior_color),
-            text(&v.interior_color),
-            text(&v.body_style),
-            text(&v.vehicle_type),
-            text(&v.engine),
-            text(&v.transmission),
-            text(&v.drivetrain),
-            text(&v.fuel_type),
-            num(v.doors.map(|d| d as f64)),
-            text(&features(conn, &v.id)?.join(", ")),
-            text(&v.short_description),
-            text(&v.description),
-            text(&v.promo_text),
-            Cell::Number(v.photo_count as f64),
-            text(&urls.join("\n")),
-            Cell::Number(v.days_in_inventory as f64),
-            date(&v.in_stock_since),
-            date(&v.created_at),
-            date(&v.updated_at),
-            date(v.sold_at.as_deref().unwrap_or("")),
-            text(&if listed { page_url(&w, v, &slug_for(v)) } else { String::new() }),
-            text(&v.drive_folder_id.as_deref().map(|id| format!("https://drive.google.com/drive/folders/{id}")).unwrap_or_default()),
-            recalls,
-            campaigns,
-            rating,
         ];
+        match crate::nhtsa::stored(conn, &v.id)? {
+            Some(n) => {
+                let (count, campaigns, rating) = crate::nhtsa::summary(&n);
+                let field = |r: &Value, k: &str| r[k].as_str().unwrap_or("").trim().to_string();
+                let details: Vec<String> = n["recalls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| {
+                        let head = [field(r, "NHTSACampaignNumber"), field(r, "ReportReceivedDate"), field(r, "Component")]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        format!("{head} — {}", field(r, "Summary"))
+                    })
+                    .collect();
+                let mut details = details.join("\n");
+                if details.len() > CELL_MAX {
+                    let cut = (0..=CELL_MAX).rev().find(|i| details.is_char_boundary(*i)).unwrap_or(0);
+                    details.truncate(cut);
+                    details.push('…');
+                }
+                // Older cars (before 2011) have driver-side scores but no overall ones.
+                let stars = |keys: &[&str]| {
+                    let mut seen: Vec<String> = vec![];
+                    for r in n["ratings"].as_array().into_iter().flatten() {
+                        let s = keys.iter().map(|k| field(r, k)).find(|s| s.len() == 1 && s.chars().all(|c| c.is_ascii_digit()));
+                        let s = s.unwrap_or_else(|| "Not Rated".into());
+                        if !seen.contains(&s) {
+                            seen.push(s);
+                        }
+                    }
+                    text(&seen.join(" / "))
+                };
+                row.extend([
+                    Cell::Number(count as f64),
+                    text(&campaigns),
+                    text(&details),
+                    text(&rating),
+                    stars(&["OverallFrontCrashRating", "FrontCrashDriversideRating"]),
+                    stars(&["OverallSideCrashRating", "SideCrashDriversideRating"]),
+                    stars(&["RolloverRating", "RolloverRating2"]),
+                    text(n["fetched_at"].as_str().and_then(|s| s.get(..10)).unwrap_or("")),
+                ]);
+            }
+            None => row.extend((0..8).map(|_| text(""))),
+        }
         let mine = specs.get(&v.id);
         row.extend(keys.iter().map(|k| text(mine.and_then(|m| m.get(k)).map(String::as_str).unwrap_or(""))));
         rows.push(row);
@@ -681,29 +684,48 @@ fn capitalize(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// Rewrite the "All inventory" tab in the website spreadsheet, adding the tab the first time.
-/// ponytail: the whole tab every time; write only changed rows if inventory passes a few thousand.
-pub async fn write_all_tab(core: &Arc<Core>) -> AppResult<Outcome> {
+/// Rewrite the NHTSA spreadsheet, finding or making it in the inventory folder first (it follows
+/// the app to a new folder by itself). The first time, the old "All inventory" tab is removed
+/// from the website spreadsheet, which keeps only its Inventory tab.
+/// ponytail: the whole sheet every time; write only changed rows if inventory passes a few thousand.
+pub async fn write_nhtsa_sheet(core: &Arc<Core>) -> AppResult<Outcome> {
     let g = core.read(settings::google)?;
-    if g.spreadsheet_id.is_empty() {
+    if g.root_folder_id.is_empty() {
         return Err(google::not_set_up());
     }
-    let rows = core.read(all_tab_rows)?;
-    let existing = google::sheet_info(core, &g.spreadsheet_id).await?.into_iter().find(|(_, t)| t == ALL_TAB_TITLE);
-    let sheet_id = match existing {
-        Some((id, _)) => id,
-        None => {
-            let r = google::batch_update(
-                core,
-                &g.spreadsheet_id,
-                &json!({"requests": [{"addSheet": {"properties": {"title": ALL_TAB_TITLE}}}]}),
-            )
-            .await?;
-            r["replies"][0]["addSheet"]["properties"]["sheetId"]
-                .as_i64()
-                .ok_or_else(|| AppError::provider("Google didn't return the new “All inventory” tab."))?
+    let rows = core.read(nhtsa_rows)?;
+    let id = if google::usable(core, &g.nhtsa_spreadsheet_id).await? {
+        g.nhtsa_spreadsheet_id.clone()
+    } else {
+        let id = match google::find_file(core, NHTSA_SHEET_NAME, google::SHEET_MIME, Some(&g.root_folder_id)).await? {
+            Some(id) => id,
+            None => {
+                let header: Vec<String> = rows[0].iter().map(Cell::display).collect();
+                google::create_sheet(core, NHTSA_SHEET_NAME, &g.root_folder_id, NHTSA_TAB, &header).await?
+            }
+        };
+        if !g.spreadsheet_id.is_empty()
+            && let Some((tab, _)) =
+                google::sheet_info(core, &g.spreadsheet_id).await?.into_iter().find(|(tab, t)| t == OLD_ALL_TAB && Some(*tab) != g.sheet_id)
+        {
+            google::batch_update(core, &g.spreadsheet_id, &json!({"requests": [{"deleteSheet": {"sheetId": tab}}]})).await?;
         }
+        // Saved only now: if removing the old tab failed, the next run finds this sheet and tries again.
+        core.tx(|c| {
+            let mut g = settings::google(c)?;
+            g.nhtsa_spreadsheet_id = id.clone();
+            g.nhtsa_spreadsheet_name = NHTSA_SHEET_NAME.into();
+            settings::save_google(c, &g)
+        })?;
+        core.emit("google", None);
+        id
     };
+    let sheet_id = google::sheet_info(core, &id)
+        .await?
+        .into_iter()
+        .next()
+        .map(|(sheet, _)| sheet)
+        .ok_or_else(|| AppError::provider("The NHTSA spreadsheet has no tab."))?;
     let width = rows[0].len();
     let body = json!({"requests": [
         {"updateSheetProperties": {
@@ -721,8 +743,8 @@ pub async fn write_all_tab(core: &Arc<Core>) -> AppResult<Outcome> {
             "fields": "userEnteredFormat.textFormat.bold"
         }}
     ]});
-    google::batch_update(core, &g.spreadsheet_id, &body).await?;
-    Ok(Outcome::Done(format!("{} vehicle(s) written to the “{ALL_TAB_TITLE}” tab", rows.len() - 1)))
+    google::batch_update(core, &id, &body).await?;
+    Ok(Outcome::Done(format!("{} vehicle(s) written to the NHTSA sheet", rows.len() - 1)))
 }
 
 /// Check the vehicle's own web page shows it (only when a page address pattern is set).
@@ -743,8 +765,6 @@ pub async fn verify_live(core: &Arc<Core>, vehicle_id: &str) -> AppResult<Outcom
                 "UPDATE vehicles SET web_state = 'live', verified_live_at = ?1 WHERE id = ?2 AND web_state = 'awaiting_refresh'",
                 params![db::now(), vehicle_id],
             )?;
-            // The tab shows each vehicle's website status.
-            crate::sync::enqueue(c, crate::sync::ALL_TAB, "all")?;
             crate::audit::record(
                 c,
                 &crate::audit::Actor::system(),
@@ -775,7 +795,6 @@ pub fn confirm_live(conn: &Connection, who: &crate::audit::Actor, id: &str) -> A
     if n == 0 {
         return Err(AppError::Conflict("This vehicle hasn't been sent to the website yet.".into()));
     }
-    crate::sync::enqueue(conn, crate::sync::ALL_TAB, "all")?;
     crate::audit::record(conn, who, "website.verified", Some(id), "Confirmed the listing is visible on the website", None, None)
 }
 
@@ -920,15 +939,20 @@ mod tests {
     #[test]
     fn template_matches_the_dealership_sheet() {
         let h = template_headers();
-        assert_eq!(h.len(), 40);
+        assert_eq!(h.len(), 49, "well under PitStop's 100-column limit");
         assert_eq!(h.first().map(String::as_str), Some("PageSlug"));
-        // The website's 26 columns stay where they were; Photo7…Photo20 come after them.
+        // The website's 26 columns stay where they were; Photo7…Photo20, then the rest of the
+        // car's details, come after them.
         assert_eq!(h[25], "ImagePreview");
         assert_eq!(h[26], "Photo7");
-        assert_eq!(h.last().map(String::as_str), Some("Photo20"));
+        assert_eq!(h[39], "Photo20");
+        assert_eq!(
+            h[40..],
+            ["Doors", "Condition", "VehicleType", "Features", "ShortDescription", "PromoText", "PhotoCount", "DateAdded", "PageLink"]
+        );
         let (cols, missing) = resolve(&h, &DEFAULT_MAPPING.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
         assert!(missing.is_empty());
-        assert_eq!(cols.len(), 40, "every column of the template is mapped");
+        assert_eq!(cols.len(), 49, "every column of the template is mapped");
         // The example row stays off the website.
         let example = TEMPLATE_CSV.lines().nth(1).unwrap();
         assert!(example.contains(",Draft,") && !example.to_lowercase().contains("available"));
@@ -1108,15 +1132,19 @@ mod tests {
             .collect()
     }
 
-    /// Every vehicle reaches the "All inventory" tab (drafts too), private values never do, and
-    /// the tab is added the first time.
+    /// Every vehicle reaches the private NHTSA spreadsheet (drafts too), private values never do.
+    /// The first time it's made in the inventory folder and the website spreadsheet's old "All
+    /// inventory" tab is removed; afterwards the same spreadsheet is reused.
     #[tokio::test]
-    async fn all_tab_lists_every_vehicle_without_costs() {
+    async fn nhtsa_sheet_lists_every_vehicle_without_costs() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, ResponseTemplate};
         let (server, core) = fake_sheets().await;
         let who = crate::audit::Actor::system();
         core.tx(|c| {
+            let mut g = settings::google(c)?;
+            g.root_folder_id = "R".into();
+            settings::save_google(c, &g)?;
             for make in ["Honda", "Ford"] {
                 let v = crate::vehicles::create(
                     c,
@@ -1136,7 +1164,7 @@ mod tests {
                         [&v.id],
                     )?;
                     c.execute(
-                        "INSERT INTO vehicle_nhtsa (vehicle_id, recalls, ratings, fetched_at) VALUES (?1, '[{\"NHTSACampaignNumber\":\"03V123000\"}]', '[{\"OverallRating\":\"5\"}]', '2026-01-01')",
+                        "INSERT INTO vehicle_nhtsa (vehicle_id, recalls, ratings, fetched_at) VALUES (?1, '[{\"NHTSACampaignNumber\":\"03V123000\",\"ReportReceivedDate\":\"14/03/2003\",\"Component\":\"AIR BAGS\",\"Summary\":\"The air bag may not deploy.\"}]', '[{\"OverallRating\":\"Not Rated\",\"FrontCrashDriversideRating\":\"4\",\"RolloverRating2\":\"5\"}]', '2026-01-01T00:00:00.000Z')",
                         [&v.id],
                     )?;
                 }
@@ -1144,30 +1172,71 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        // Drive: nothing named like the NHTSA sheet yet; creating one answers N1.
         Mock::given(method("GET"))
-            .and(path("/sheets/v4/spreadsheets/S1"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"sheets": [{"properties": {"sheetId": 7, "title": "Inventory"}}]})),
-            )
+            .and(path("/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": []})))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/sheets/v4/spreadsheets/S1:batchUpdate"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"replies": [{"addSheet": {"properties": {"sheetId": 42}}}]})))
+            .and(path("/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "N1"})))
             .mount(&server)
             .await;
-        let out = write_all_tab(&core).await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files/N1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "N1", "trashed": false})))
+            .mount(&server)
+            .await;
+        // The website spreadsheet still has 0.3.2's second tab.
+        Mock::given(method("GET"))
+            .and(path("/sheets/v4/spreadsheets/S1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"sheets": [{"properties": {"sheetId": 7, "title": "Inventory"}}, {"properties": {"sheetId": 42, "title": "All inventory"}}]}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/sheets/v4/spreadsheets/N1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sheets": [{"properties": {"sheetId": 0, "title": "NHTSA"}}]})))
+            .mount(&server)
+            .await;
+        for id in ["S1", "N1"] {
+            Mock::given(method("POST"))
+                .and(path(format!("/sheets/v4/spreadsheets/{id}:batchUpdate")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .mount(&server)
+                .await;
+        }
+        let out = write_nhtsa_sheet(&core).await.unwrap();
         assert!(matches!(out, Outcome::Done(m) if m.starts_with("2 vehicle")));
-        let sent = batches(&server).await;
-        assert_eq!(sent.len(), 2, "add the tab, then write it");
-        assert!(sent[0].contains("addSheet") && sent[0].contains(ALL_TAB_TITLE) && !sent[0].contains("\"index\""));
-        let w: Value = serde_json::from_str(&sent[1]).unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let made: Vec<Value> = reqs
+            .iter()
+            .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/drive/v3/files")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(made.len(), 1);
+        assert_eq!(
+            (made[0]["name"].as_str(), made[0]["parents"][0].as_str()),
+            (Some(NHTSA_SHEET_NAME), Some("R")),
+            "in the inventory folder"
+        );
+        let to = |id: &str| -> Vec<String> {
+            reqs.iter()
+                .filter(|r| r.url.path() == format!("/sheets/v4/spreadsheets/{id}:batchUpdate"))
+                .map(|r| String::from_utf8_lossy(&r.body).to_string())
+                .collect()
+        };
+        let website = to("S1");
+        assert_eq!(website.len(), 1, "the website spreadsheet only loses its old tab");
+        assert!(website[0].contains("deleteSheet") && website[0].contains("42") && !website[0].contains("\"sheetId\":7"));
+        let nhtsa = to("N1");
+        let written = nhtsa.last().unwrap();
+        assert!(written.contains("Honda") && written.contains("Ford") && written.contains("Draft"));
+        assert!(!written.contains("1234.56") && !written.contains("777.77") && !written.contains("SECRET"), "{written}");
+        let w: Value = serde_json::from_str(written).unwrap();
         assert_eq!(w["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["rowCount"], 3, "header + 2");
-        assert_eq!(w["requests"][1]["updateCells"]["range"]["sheetId"], 42);
-        assert!(!w["requests"].to_string().contains("\"sheetId\":7"), "the website tab is never touched");
-        assert!(sent[1].contains("Honda") && sent[1].contains("Ford") && sent[1].contains("Draft") && sent[1].contains("2.4L I4"));
-        assert!(!sent[1].contains("1234.56") && !sent[1].contains("777.77") && !sent[1].contains("SECRET"), "{}", sent[1]);
-        // Every NHTSA value gets a column; recalls and ratings are summed up.
         let rows = &w["requests"][1]["updateCells"]["rows"];
         let header: Vec<&str> =
             rows[0]["values"].as_array().unwrap().iter().map(|v| v["userEnteredValue"]["stringValue"].as_str().unwrap()).collect();
@@ -1178,9 +1247,23 @@ mod tests {
         assert_eq!(cell("NHTSA NCSA Make")["stringValue"], "Honda");
         assert_eq!(cell("Recalls")["numberValue"], 1.0);
         assert_eq!(cell("Recall campaigns")["stringValue"], "03V123000");
-        assert_eq!(cell("Safety rating")["stringValue"], "5");
+        assert_eq!(cell("Recall details")["stringValue"], "03V123000 · 14/03/2003 · AIR BAGS — The air bag may not deploy.");
+        assert_eq!(cell("Safety rating")["stringValue"], "Not Rated");
+        assert_eq!(
+            (cell("Front crash")["stringValue"].as_str(), cell("Rollover")["stringValue"].as_str()),
+            (Some("4"), Some("5")),
+            "driver-side scores for older cars"
+        );
+        assert_eq!(cell("Checked")["stringValue"], "2026-01-01");
         assert!(col("NHTSA Engine HP") < col("NHTSA NCSA Make"), "main values first");
-        assert!(!header.iter().any(|h| h.contains("field.") || h.contains("Make HONDA")));
+        assert!(!header.iter().any(|h| h.contains("field.") || h.contains("Price") || h.contains("Photo")));
+        assert_eq!(core.read(settings::google).unwrap().nhtsa_spreadsheet_id, "N1");
+
+        // Next time: the same spreadsheet, nothing made, the website spreadsheet left alone.
+        write_nhtsa_sheet(&core).await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.iter().filter(|r| r.method.as_str() == "POST" && r.url.path() == "/drive/v3/files").count(), 1);
+        assert_eq!(reqs.iter().filter(|r| r.url.path() == "/sheets/v4/spreadsheets/S1:batchUpdate").count(), 1);
     }
 
     /// A listed vehicle whose row already matches isn't written again, so it stays verified live
@@ -1269,7 +1352,7 @@ mod tests {
         let sent = batches(&server).await;
         assert_eq!(sent.len(), 2, "add the columns, then write the row");
         let add: Value = serde_json::from_str(&sent[0]).unwrap();
-        assert_eq!(add["requests"][0]["appendDimension"]["length"], 14);
+        assert_eq!(add["requests"][0]["appendDimension"]["length"], 23, "Photo7…Photo20 and the 9 detail columns");
         assert_eq!(add["requests"][1]["updateCells"]["start"]["columnIndex"], 26);
         assert_eq!(add["requests"][1]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["stringValue"], "Photo7");
         let row: Value = serde_json::from_str(&sent[1]).unwrap();
@@ -1277,5 +1360,7 @@ mod tests {
         assert_eq!(cells[26]["userEnteredValue"]["stringValue"], "https://img.example/7.jpg", "photo 7 lands in Photo7");
         assert_eq!(cells[27]["userEnteredValue"]["stringValue"], "https://img.example/8.jpg");
         assert_eq!(cells[23]["userEnteredValue"]["stringValue"], "https://img.example/6.jpg", "Photo6 is where it was");
+        assert_eq!(cells[46]["userEnteredValue"]["numberValue"], 8.0, "PhotoCount");
+        assert!(cells[48]["userEnteredValue"]["stringValue"].as_str().is_some(), "PageLink");
     }
 }

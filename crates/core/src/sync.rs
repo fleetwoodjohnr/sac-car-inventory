@@ -22,8 +22,9 @@ pub const DOCUMENT: &str = "document_upload";
 pub const VIN_REPORT: &str = "vin_report_upload";
 pub const BACKUP: &str = "backup_upload";
 pub const VERIFY: &str = "verify_live";
-/// The "All inventory" tab: every vehicle, rewritten after changes. Target is always "all".
-pub const ALL_TAB: &str = "sheet_all";
+/// The private NHTSA spreadsheet: every vehicle, rewritten after changes. Target is always "all".
+/// (Stored as "sheet_all", its name from when it was the website sheet's "All inventory" tab.)
+pub const NHTSA_SHEET: &str = "sheet_all";
 /// Sync history only: a scheduled full sync ran.
 pub const FULL_SYNC: &str = "full_sync";
 /// NHTSA recalls and safety ratings for a vehicle's year, make and model.
@@ -40,7 +41,7 @@ pub fn label(kind: &str) -> &'static str {
         VIN_REPORT => "VIN report upload",
         BACKUP => "Backup upload",
         VERIFY => "Website check",
-        ALL_TAB => "All inventory tab (Google Sheets)",
+        NHTSA_SHEET => "NHTSA sheet (Google Sheets)",
         FULL_SYNC => "Scheduled full sync",
         NHTSA => "NHTSA recalls and safety ratings",
         GOOGLE_CHECK => "Google Drive folder and sheet",
@@ -64,7 +65,7 @@ pub fn enqueue(conn: &Connection, kind: &str, target: &str) -> AppResult<()> {
 
 /// A vehicle changed: work out whether the website needs updating and say so on the vehicle.
 pub fn vehicle_changed(conn: &Connection, id: &str) -> AppResult<()> {
-    enqueue(conn, ALL_TAB, "all")?;
+    enqueue(conn, NHTSA_SHEET, "all")?;
     let v = crate::vehicles::get(conn, id)?;
     let has_row: bool = db::exists(conn, "SELECT 1 FROM vehicles WHERE id = ?1 AND synced_vin IS NOT NULL", [id])?;
     if v.wants_listing() || has_row {
@@ -212,15 +213,22 @@ pub fn resync_all(conn: &Connection) -> AppResult<usize> {
     for id in &stale {
         enqueue(conn, NHTSA, id)?;
     }
-    enqueue(conn, ALL_TAB, "all")?;
+    enqueue(conn, NHTSA_SHEET, "all")?;
     Ok(ids.len() + photos.len() + stale.len() + 1)
 }
 
 /// Updating to 0.3.1 brings the inventory already in use up to date (runs once, inside the
 /// migration, only for an existing database): every saved VIN decode is read again from NHTSA's
 /// stored answer (keeping the values 0.3.0 dropped), recalls and ratings are looked up, Drive
-/// folders get their new names, and the website sheet (Photo7…Photo20) and the All inventory tab
+/// folders get their new names, and the website sheet (Photo7…Photo20) and the NHTSA sheet
 /// are written again.
+/// Updating to 0.3.3: every listed car's website row is sent again, so the Inventory tab gains the
+/// rest of each car's details; the NHTSA sheet is made, filled, and the old "All inventory" tab
+/// removed from the website spreadsheet.
+pub fn upgrade_0_3_3(conn: &Connection) -> AppResult<()> {
+    resync_all(conn).map(|_| ())
+}
+
 pub fn upgrade_0_3_1(conn: &Connection) -> AppResult<()> {
     let decoded: Vec<(String, String)> = {
         let mut st = conn.prepare(
@@ -335,7 +343,7 @@ async fn run_one(core: &Arc<Core>, kind: &str, target: &str) -> AppResult<Outcom
         VIN_REPORT => crate::drive_sync::vin_report(core, target).await,
         BACKUP => crate::drive_sync::backup(core, target).await,
         VERIFY => crate::publish::verify_live(core, target).await,
-        ALL_TAB => crate::publish::write_all_tab(core).await,
+        NHTSA_SHEET => crate::publish::write_nhtsa_sheet(core).await,
         NHTSA => crate::nhtsa::refresh(core, target).await,
         _ => Err(AppError::Other(format!("Unknown job kind {kind}"))),
     }
@@ -423,7 +431,7 @@ pub async fn run_due(core: &Arc<Core>) -> AppResult<usize> {
         }
     }
     // Last, so it sees what the jobs above changed.
-    for (id, k, target) in due.iter().filter(|(_, k, _)| k == ALL_TAB) {
+    for (id, k, target) in due.iter().filter(|(_, k, _)| k == NHTSA_SHEET) {
         let r = run_one(core, k, target).await;
         if let Err(e) = &r {
             tracing::warn!("{}: {e}", label(k));
@@ -505,7 +513,8 @@ mod tests {
         assert!(last_full_sync(&conn).unwrap().is_none());
         full_sync(&conn).unwrap();
         assert!(
-            db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = 'all' AND status = 'queued'", [ALL_TAB]).unwrap()
+            db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = 'all' AND status = 'queued'", [NHTSA_SHEET])
+                .unwrap()
         );
         assert!(last_full_sync(&conn).unwrap().is_some_and(|t| (chrono::Utc::now() - t).num_seconds() < 60));
         assert_eq!(history(&conn, 5).unwrap()[0]["label"], "Scheduled full sync");

@@ -40,8 +40,10 @@ Settings → Google (or the setup wizard):
      `Documents/Buyers Guide` and `VIN Information`;
    - the website sheet "Surratt Auto Inventory (website)", tab "Inventory", with the website's
      columns (the same as [templates/inventory-template.csv](../templates/inventory-template.csv);
-     see [BOLT_ON.md](BOLT_ON.md)). The first sync adds a second tab, "All inventory", listing every
-     vehicle for staff (no costs or notes).
+     see [BOLT_ON.md](BOLT_ON.md)), one tab with every detail of each listed car;
+   - after the first sync, a private spreadsheet "Surratt Auto Inventory (NHTSA)" in the same
+     folder with recalls, safety ratings and VIN decode values for every vehicle (not shared, not
+     read by the website).
    Signing in again later doesn't make second copies, and neither does setting the app up again
    (Erase everything, a reinstall, a restore on another computer): it finds the folder and sheet
    it made before and uses them. Google lets the app see only files made through the **same

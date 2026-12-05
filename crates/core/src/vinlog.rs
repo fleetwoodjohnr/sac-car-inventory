@@ -759,8 +759,21 @@ mod tests {
             assert!(db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = ?1 AND target_id = ?2", [kind, &v.id]).unwrap(), "{kind}");
         }
         assert!(db::exists(&conn, "SELECT 1 FROM sync_jobs WHERE kind = 'sheet_all'", []).unwrap());
-        let photos: i64 = conn.query_row("SELECT COUNT(*) FROM spreadsheet_mappings WHERE field LIKE 'photo_%'", [], |r| r.get(0)).unwrap();
+        let photos: i64 =
+            conn.query_row("SELECT COUNT(*) FROM spreadsheet_mappings WHERE field GLOB 'photo_[0-9]*'", [], |r| r.get(0)).unwrap();
         assert_eq!(photos, 15, "Photo6 plus Photo7…Photo20");
+        // 0.3.3: the one Inventory tab carries the rest of each car's details.
+        let details: Vec<String> = conn
+            .prepare("SELECT column_name FROM spreadsheet_mappings WHERE field IN ('doors', 'condition', 'vehicle_type', 'features', 'short_description', 'promo_text', 'photo_count', 'date_added', 'page_url') ORDER BY column_name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            details,
+            ["Condition", "DateAdded", "Doors", "Features", "PageLink", "PhotoCount", "PromoText", "ShortDescription", "VehicleType"]
+        );
         // The jobs are due now (same time format as the queue uses).
         let due: i64 = conn.query_row("SELECT COUNT(*) FROM sync_jobs WHERE next_attempt_at <= ?1", [db::now()], |r| r.get(0)).unwrap();
         let all: i64 = conn.query_row("SELECT COUNT(*) FROM sync_jobs", [], |r| r.get(0)).unwrap();

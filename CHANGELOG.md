@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.3] - 2026-12-05
+
+- **The website spreadsheet has one tab, Inventory, with every detail of each listed car.** After
+  the website's columns and the 20 photos come Doors, Condition, VehicleType, Features,
+  ShortDescription, PromoText, PhotoCount, DateAdded and PageLink: 49 columns, well under the 100
+  PitStop reads (it reads only the first tab). Updating adds them to your sheet on the first sync.
+- **NHTSA data has its own private spreadsheet**, "Surratt Auto Inventory (NHTSA)", in the app's
+  Drive folder (link in Settings → Google): every vehicle with its recalls (one line each), overall,
+  front, side and rollover ratings, and every VIN decode value. It isn't shared and the website
+  doesn't read it. Updating makes it and removes the old "All inventory" tab from the website
+  spreadsheet.
+- The PitStop inventory widget (v4.3, up to 20 photos) is in the repository:
+  `website/pitstop-inventory-widget.html`. After updating, refresh the `sac-car-inventory`
+  collection in PitStop so it sees the new columns.
+- After updating, each listed car's row is rewritten once (to fill the new columns), so it shows
+  **Awaiting website refresh** until the website picks it up or you confirm it again.
+
 ## [0.3.2] - 2026-12-05
 
 - **In-app updates install on Fedora.** Fedora 45 refuses packages without a GPG signature when

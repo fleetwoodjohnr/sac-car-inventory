@@ -290,7 +290,8 @@ async fn template_csv_download_matches_the_sheet_contract() {
     let text = r.body.as_str().unwrap().to_string();
     assert!(text.starts_with("PageSlug,VIN,Year,Make,Model,Trim,Title,Price,Mileage,StockNumber,"));
     let header = text.lines().next().unwrap();
-    assert!(header.contains(",Photo6,Status,ImagePreview,Photo7,") && header.ends_with(",Photo20"), "{header}");
+    assert!(header.contains(",Photo6,Status,ImagePreview,Photo7,") && header.contains(",Photo20,Doors,"), "{header}");
+    assert!(header.ends_with(",PageLink") && header.split(',').count() == 49, "{header}");
 }
 
 #[tokio::test]
@@ -472,8 +473,8 @@ async fn first_sign_in_makes_folders_and_sheet() {
         .map(|v| v["userEnteredValue"]["stringValue"].as_str().unwrap())
         .collect();
     assert_eq!(&headers[..3], ["PageSlug", "VIN", "Year"]);
-    assert_eq!(headers.len(), 40);
-    assert_eq!(body["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["columnCount"], 40);
+    assert_eq!(headers.len(), 49);
+    assert_eq!(body["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]["columnCount"], 49);
     assert_eq!(headers[25], "ImagePreview", "the first 26 columns are the website's, unchanged");
 
     // A vehicle with a folder, to see that checking the same tree doesn't re-upload everything.

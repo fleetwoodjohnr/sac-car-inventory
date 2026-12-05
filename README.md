@@ -8,7 +8,8 @@ Google Drive, so the website keeps working when the computer is off.
 
 The local database is the source of truth. Google is a copy for the website; everything waits in
 a queue and retries when the internet or Google is unavailable. Saving a vehicle sends it to Google
-straight away, the spreadsheet also gets an "All inventory" tab listing every vehicle, and a full
+straight away (the website sheet's one tab holds every detail of each listed car; NHTSA recalls
+and safety data for every vehicle go in a separate private sheet), and a full
 sync and backups run on schedules you choose. Inventory → Import brings in many vehicles at once
 from a spreadsheet, a folder or zip of photos, or a dealer or auction web page.
 

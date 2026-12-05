@@ -192,7 +192,7 @@ impl Vehicle {
     }
 }
 
-/// Every vehicle that isn't deleted, by stock number (the "All inventory" tab).
+/// Every vehicle that isn't deleted, by stock number (the NHTSA sheet).
 pub fn all(conn: &Connection) -> AppResult<Vec<Vehicle>> {
     let mut st = conn.prepare(&format!("SELECT {COLS} FROM vehicles v WHERE v.deleted_at IS NULL ORDER BY v.stock_number"))?;
     Ok(st.query_map([], row)?.collect::<Result<_, _>>()?)
@@ -611,7 +611,7 @@ pub fn create(conn: &Connection, who: &Actor, i: &Input) -> AppResult<Vehicle> {
     }
     audit::record(conn, who, "vehicle.create", Some(&id), &format!("Added {} {}", v.stock_number, v.title), None, Some(snapshot(&v)))?;
     sync::enqueue(conn, sync::DRIVE_FOLDER, &id)?;
-    sync::enqueue(conn, sync::ALL_TAB, "all")?;
+    sync::enqueue(conn, sync::NHTSA_SHEET, "all")?;
     if v.year.is_some() && !v.make.is_empty() && !v.model.is_empty() {
         sync::enqueue(conn, sync::NHTSA, &id)?;
     }
