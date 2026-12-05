@@ -331,4 +331,54 @@ impl Core {
         self.emit("all", None);
         Ok(manifest)
     }
+
+    /// Start over: delete this install's data (vehicles, photos, documents, users, settings,
+    /// backups, certificates) and its Google sign-in, then open an empty database. Logs stay.
+    pub fn erase(&self) -> AppResult<()> {
+        let mut guard = self.lock();
+        *guard = None;
+        crate::google::forget_secrets(self);
+        let wipe = || -> AppResult<()> {
+            for entry in std::fs::read_dir(&self.paths.root)? {
+                let p = entry?.path();
+                if p == self.paths.logs() {
+                    continue;
+                }
+                if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }?;
+            }
+            self.paths.ensure()
+        };
+        let wiped = wipe();
+        // Whatever happened, leave a working database behind.
+        *guard = Some(Self::open_db(&self.paths)?);
+        drop(guard);
+        self.emit("all", None);
+        wiped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erase_starts_over_but_keeps_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::memory(dir.path().join("data")).unwrap();
+        let who = crate::audit::Actor::system();
+        core.tx(|c| crate::vehicles::create(c, &who, &Default::default())).unwrap();
+        std::fs::write(core.paths.photos().join("x.jpg"), b"jpeg").unwrap();
+        std::fs::write(core.paths.logs().join("app.log"), b"log").unwrap();
+        core.secrets.set("google:refresh", "token").unwrap();
+
+        core.erase().unwrap();
+
+        let n: i64 = core.read(|c| Ok(c.query_row("SELECT count(*) FROM vehicles", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(n, 0);
+        assert!(!core.paths.photos().join("x.jpg").exists());
+        assert!(core.paths.photos().is_dir());
+        assert!(core.paths.logs().join("app.log").exists());
+        assert_eq!(core.secrets.get("google:refresh").unwrap(), None);
+        assert!(!crate::google::connected(&core));
+    }
 }

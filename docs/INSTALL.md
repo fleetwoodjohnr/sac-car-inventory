@@ -64,6 +64,15 @@ window closes. Phones and sync only work while the app runs.
 | Database, photos, documents, backups | `%APPDATA%\com.surrattauto.inventory` | `~/.local/share/com.surrattauto.inventory` |
 
 Google sign-in is stored in Windows Credential Manager / the GNOME keyring, not in that folder.
+When the app starts with an empty data folder it forgets any Google sign-in left there by an
+earlier install.
+
+## Starting over
+
+Settings → Application → **Erase everything…** (administrators, on the dealership computer only)
+deletes every vehicle, photo, document, user, setting and backup, forgets the Google sign-in and
+restarts into setup. The website sheet and Drive files stay in Google. Download a backup first
+(Backups → Back up now → Download) if you might want any of it.
 
 ## Moving to a new computer
 
@@ -76,5 +85,9 @@ Google sign-in is stored in Windows Credential Manager / the GNOME keyring, not 
 
 ## Uninstalling
 
-Windows: Settings → Apps. Fedora: `sudo dnf remove surratt-auto-inventory-manager`. Your data
-folder is left in place; delete it yourself if you're sure.
+Windows: Settings → Apps. **Delete the application data** is ticked, so the next install starts
+fresh; untick it to keep the inventory. Updates installed from inside the app never remove data.
+
+Fedora: `sudo dnf remove surratt-auto-inventory-manager` can't reach your home folder, so the data
+stays. For a fresh start, use **Erase everything…** (above) before removing the app, or delete
+`~/.local/share/com.surrattauto.inventory` yourself.

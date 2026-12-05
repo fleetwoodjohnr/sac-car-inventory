@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from "re
 import { useQuery } from "@tanstack/react-query";
 import { Activity, Car, ClipboardCheck, DatabaseBackup, FileText, Gauge, LogOut, Menu, RefreshCw, ScanLine, Settings as Cog, Tag, X } from "lucide-react";
 import { ApiError, api, can, get, post, setCsrf, useLiveUpdates, type Session, type SyncSummary } from "./api";
-import { Badge, Button, Spinner, cx } from "./ui";
+import { Badge, Button, Spinner, TextInput, cx } from "./ui";
 import Login from "./pages/Login";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -17,12 +17,12 @@ const Backups = lazy(() => import("./pages/Backups"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Setup = lazy(() => import("./pages/Setup"));
 
-export type SetupStatus = { needs_admin: boolean; setup_complete: boolean; local: boolean; version: string };
+export type SetupStatus = { needs_admin: boolean; setup_complete: boolean; local: boolean; version: string; theme: string };
 
 function useTheme(theme: string | undefined) {
   useEffect(() => {
     const apply = () => {
-      const dark = theme === "dark" || ((!theme || theme === "system") && matchMedia("(prefers-color-scheme: dark)").matches);
+      const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     };
     apply();
@@ -48,8 +48,7 @@ export default function App() {
     },
     staleTime: 60_000,
   });
-  const theme = useQuery({ queryKey: ["settings"], queryFn: () => get<{ app: { theme: string } }>("/api/settings"), enabled: !!session.data });
-  useTheme(theme.data?.app.theme);
+  useTheme(setup.data?.theme);
   useLiveUpdates(!!session.data);
 
   if (setup.isLoading || session.isLoading) return <Spinner />;
@@ -200,8 +199,8 @@ function ChangePasswordBanner() {
     <div className="no-print flex flex-wrap items-end gap-2 border-b border-warn/30 bg-warn-soft px-4 py-3">
       <ClipboardCheck className="size-5 text-warn" aria-hidden />
       <span className="font-medium">Choose your own password to continue.</span>
-      <input className="field max-w-48" type="password" placeholder="Current password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" />
-      <input className="field max-w-48" type="password" placeholder="New password (10+ characters)" value={nw} onChange={(e) => setNw(e.target.value)} autoComplete="new-password" />
+      <TextInput className="max-w-56" label="Current password" type="password" value={cur} onChange={setCur} autoComplete="current-password" />
+      <TextInput className="max-w-56" label="New password (10+ characters)" type="password" value={nw} onChange={setNw} autoComplete="new-password" />
       <Button variant="primary" onClick={save}>
         Save
       </Button>

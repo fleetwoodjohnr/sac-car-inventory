@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+- Links that open a new tab (the Google Cloud steps in setup, the website sheet, a vehicle's
+  listing) now open in the browser; in the desktop window they did nothing.
+- Light is the default look, including setup and the sign-in page. Dark and "Match the
+  computer" are in Settings → Application.
+- Fresh start: Settings → Application → **Erase everything…** wipes this computer's data and
+  Google sign-in and runs setup again. Uninstalling on Windows now ticks **Delete the application
+  data**, so the next install starts fresh (in-app updates never touch data). An empty data
+  folder no longer picks up an earlier install's Google sign-in from the keyring.
+- Every password field has a show/hide button.
+- Setup no longer has a Website step; those optional settings stay in Settings → Website.
+
 ## [0.2.0] - 2026-12-04
 
 - Phones open **http://sac-car-inventory.local** with no port number: the network server now

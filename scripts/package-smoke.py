@@ -85,6 +85,10 @@ def windows(bundle):
     run([nsis, "/S"])
     exe = find_exe([os.path.join(local, PRODUCT), os.path.join(local, "Programs", PRODUCT)])
     self_test(exe)
+    # Uninstalling from Settings > Apps pre-ticks "Delete the application data".
+    key = rf"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}"
+    reg = subprocess.run(["reg", "query", key, "/v", "UninstallString"], capture_output=True, text=True, check=True).stdout
+    assert "/DELETEAPPDATA" in reg, reg
     run([os.path.join(os.path.dirname(exe), "uninstall.exe"), "/S"])
     # The NSIS uninstaller relaunches itself from a temp copy and returns at once: wait for it.
     for _ in range(120):

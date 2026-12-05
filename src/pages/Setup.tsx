@@ -1,14 +1,14 @@
-// First run: create the administrator, then walk through dealership, phones, Google and website.
-// Every step after the first can be skipped and finished later in Settings.
+// First run: create the administrator, then walk through dealership, phones and Google.
+// Every step after the first can be skipped and finished later in Settings (which also has Website).
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, post, setCsrf, type Session } from "../api";
 import type { SetupStatus } from "../App";
 import { Button, Card, ErrorBox, Notice, TextInput, cx } from "../ui";
-import { DealershipSection, GoogleSection, NetworkSection, WebsiteSection } from "./Settings";
+import { DealershipSection, GoogleSection, NetworkSection } from "./Settings";
 
-const STEPS = ["Administrator", "Dealership", "Phones & network", "Google", "Website", "Finish"];
+const STEPS = ["Administrator", "Dealership", "Phones & network", "Google", "Finish"];
 
 export default function Setup({ status, session }: { status: SetupStatus; session: Session | null }) {
   const [step, setStep] = useState(session ? 1 : 0);
@@ -57,12 +57,7 @@ export default function Setup({ status, session }: { status: SetupStatus; sessio
             <GoogleSection />
           </Card>
         )}
-        {step === 4 && (
-          <Card title="Website" actions={<Button variant="ghost" onClick={next}>Skip</Button>}>
-            <WebsiteSection onSaved={next} />
-          </Card>
-        )}
-        {step === 5 && <Finish />}
+        {step === 4 && <Finish />}
       </div>
     </div>
   );

@@ -51,7 +51,6 @@ try {
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByText("Google Cloud sign-in app").waitFor();
   await page.getByRole("button", { name: "Next", exact: true }).click();
-  await page.getByRole("button", { name: "Skip" }).click();
   await page.getByRole("button", { name: "Start using the app" }).click();
   await page.getByRole("heading", { name: "Dashboard" }).waitFor();
   await shot(page, "01-dashboard");
@@ -119,7 +118,7 @@ try {
   watch(p2, "phone");
   await p2.goto(B);
   await p2.getByLabel("Username").fill("emp");
-  await p2.getByLabel("Password").fill("employee-pass-1");
+  await p2.getByLabel("Password", { exact: true }).fill("employee-pass-1");
   await p2.getByRole("button", { name: "Sign in" }).click();
   await p2.getByRole("heading", { name: "Dashboard" }).waitFor();
   if (await p2.getByText("Invested (on lot)").count()) throw new Error("employee can see costs");

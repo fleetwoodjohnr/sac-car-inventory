@@ -1,7 +1,7 @@
 // Small, accessible building blocks shared by every page.
 
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Loader2, X } from "lucide-react";
+import { Eye, EyeOff, Loader2, X } from "lucide-react";
 import { ApiError } from "./api";
 
 export function cx(...c: (string | false | null | undefined)[]) {
@@ -54,9 +54,23 @@ export function Field({ label, hint, error, children, className }: { label: stri
 }
 
 export function TextInput({ label, value, onChange, hint, error, className, ...rest }: { label: string; value: string; onChange: (v: string) => void; hint?: ReactNode; error?: string | null } & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
+  const [shown, setShown] = useState(false);
+  const password = rest.type === "password";
   return (
     <Field label={label} hint={hint} error={error} className={className}>
-      {(id) => <input id={id} className="field" value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={!!error} {...rest} />}
+      {(id) => {
+        const input = <input id={id} className={cx("field", password && "pr-10")} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={!!error} {...rest} type={password && shown ? "text" : rest.type} />;
+        if (!password) return input;
+        const Icon = shown ? EyeOff : Eye;
+        return (
+          <div className="relative">
+            {input}
+            <button type="button" className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-lg text-text-2 hover:text-text" aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} onClick={() => setShown(!shown)}>
+              <Icon className="size-4" aria-hidden />
+            </button>
+          </div>
+        );
+      }}
     </Field>
   );
 }

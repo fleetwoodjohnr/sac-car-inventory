@@ -53,6 +53,7 @@ function useDraft<T>(pick: (a: All) => T, path: string) {
       await put(path, { ...draft, ...extra });
       await qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["network"] });
+      qc.invalidateQueries({ queryKey: ["setup"] }); // carries the theme
       setDraft(null);
       toast("Saved");
       return true;
@@ -173,7 +174,47 @@ function AppSection() {
       <div>
         <Button variant="primary" busy={busy} onClick={() => save(desktop ? { autostart: a.launch_at_login } : {})}>Save</Button>
       </div>
+      {isLocal() && <StartOver />}
     </div>
+  );
+}
+
+function StartOver() {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const erase = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await post("/api/erase", { confirm: typed });
+      location.href = "/";
+    } catch (e) {
+      setErr(e);
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="border-t border-border pt-4">
+      <h3 className="mb-1 font-semibold">Start over</h3>
+      <p className="mb-2 text-text-2">Erase every vehicle, photo, document, user, setting and backup on this computer, forget the Google sign-in, and run setup again. The website sheet and Drive files stay in Google.</p>
+      <Button variant="danger" onClick={() => setOpen(true)}>Erase everything…</Button>
+      {open && (
+        <Modal
+          open
+          title="Erase everything and start setup again?"
+          onClose={() => setOpen(false)}
+          footer={<><Button onClick={() => setOpen(false)}>Cancel</Button><Button variant="danger" busy={busy} disabled={typed !== "ERASE"} onClick={erase}>Erase everything</Button></>}
+        >
+          <div className="flex flex-col gap-3">
+            <Notice tone="danger">This can't be undone. To keep a copy, first go to Backups → Back up now → Download.</Notice>
+            <TextInput label="Type ERASE to confirm" value={typed} onChange={setTyped} autoCapitalize="characters" autoComplete="off" />
+            <ErrorBox error={err} />
+          </div>
+        </Modal>
+      )}
+    </section>
   );
 }
 

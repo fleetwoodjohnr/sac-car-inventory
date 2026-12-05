@@ -243,6 +243,13 @@ pub async fn disconnect(core: &Core) -> AppResult<()> {
     Ok(())
 }
 
+/// Forget this install's Google client and sign-in without asking Google: for a fresh start.
+pub fn forget_secrets(core: &Core) {
+    let _ = core.secrets.delete(REFRESH_KEY);
+    let _ = core.secrets.delete(CLIENT_KEY);
+    *core.google.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Forget the imported OAuth client (and the connection made with it).
 pub async fn forget_client(core: &Core) -> AppResult<()> {
     disconnect(core).await?;

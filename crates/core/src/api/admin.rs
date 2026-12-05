@@ -64,6 +64,7 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/updates", get(update_check))
         .route("/api/updates/install", post(update_install))
         .route("/api/diagnostics", get(diagnostics))
+        .route("/api/erase", post(erase))
         .route("/api/templates/sheet.csv", get(template_csv))
 }
 
@@ -156,7 +157,9 @@ async fn change_password(State(core): S, me: Me, Json(b): Json<PasswordChange>) 
 async fn setup_status(State(core): S, ClientIp(ip): ClientIp) -> J {
     let (users, app) = core.read(|c| Ok((auth::user_count(c)?, settings::app(c)?)))?;
     let local = ip.parse::<std::net::IpAddr>().is_ok_and(|i| i.is_loopback());
-    Ok(Json(json!({"needs_admin": users == 0, "setup_complete": app.setup_complete, "local": local, "version": env!("CARGO_PKG_VERSION")})))
+    Ok(Json(
+        json!({"needs_admin": users == 0, "setup_complete": app.setup_complete, "local": local, "version": env!("CARGO_PKG_VERSION"), "theme": app.theme}),
+    ))
 }
 
 /// Create the first administrator. Only on this computer, and only while there are no users.
@@ -693,6 +696,26 @@ async fn update_install(State(core): S, me: Me) -> J {
         .map_err(|e| AppError::Other(e.to_string()))??;
     core.tx(|c| audit::record(c, &me.actor(), "updates.install", None, "Installed an update", None, None))?;
     core.host.install_update().await?;
+    core.host.restart();
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Erase {
+    confirm: String,
+}
+
+/// Erase everything and start setup again. Only on this computer, only when typed out.
+async fn erase(State(core): S, me: Me, _l: Local, Json(b): Json<Erase>) -> J {
+    me.require("settings.manage")?;
+    if b.confirm != "ERASE" {
+        return Err(AppError::msg("Type ERASE to confirm."));
+    }
+    tracing::warn!(by = %me.actor().username, "erasing all data");
+    let c2 = core.clone();
+    tokio::task::spawn_blocking(move || c2.erase()).await.map_err(|e| AppError::Other(e.to_string()))??;
+    crate::documents::ensure_templates(&core)?;
+    // A clean start for the network server, tray and sync too.
     core.host.restart();
     Ok(Json(json!({"ok": true})))
 }

@@ -363,7 +363,14 @@ pub fn run(background: bool) {
             // Text-recognition models for reading VINs from photos.
             sac_core::scan::set_models_dir(ocr_dir(app.path().resource_dir().ok()));
             let host = Arc::new(DesktopHost { pending: Mutex::new(None) });
+            // A new data folder (first run, or the old one was deleted) mustn't pick up an earlier
+            // install's Google sign-in from the keyring. Not with SAC_DATA_DIR: test runs share the
+            // real keyring.
+            let fresh = !paths.db().exists() && std::env::var_os("SAC_DATA_DIR").is_none();
             let core = Core::open(paths, host.clone()).unwrap_or_else(|e| fatal("cannot open the database", e));
+            if fresh {
+                sac_core::google::forget_secrets(&core);
+            }
             app.manage(core.clone());
             let port =
                 tauri::async_runtime::block_on(api::start(core.clone(), 0)).unwrap_or_else(|e| fatal("cannot start the local server", e));
@@ -379,6 +386,17 @@ pub fn run(background: bool) {
                 .min_inner_size(380.0, 560.0)
                 .visible(!(background || settings.start_minimized))
                 .on_download(downloads)
+                .on_new_window({
+                    let app = app.handle().clone();
+                    move |url, _| {
+                        // Links that open a new tab (Google Cloud steps, the sheet, a listing) go
+                        // to the browser; this window only ever shows the app.
+                        if matches!(url.scheme(), "http" | "https") {
+                            let _ = app.opener().open_url(url.as_str(), None::<&str>);
+                        }
+                        tauri::webview::NewWindowResponse::Deny
+                    }
+                })
                 .build()?;
             camera::enable(&window);
             tray(app.handle())?;

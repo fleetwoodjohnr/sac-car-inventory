@@ -61,7 +61,7 @@ pub struct App {
 impl Default for App {
     fn default() -> Self {
         App {
-            theme: "system".into(),
+            theme: "light".into(),
             inventory_view: "table".into(),
             date_format: "MM/DD/YYYY".into(),
             notifications: true,
