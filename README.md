@@ -64,6 +64,7 @@ is, moving to a new computer, uninstalling.
 
 | Read | For |
 | --- | --- |
+| [docs/how-it-works.html](docs/how-it-works.html) | **Start here**: workflow diagram and plain-language user guide (open in a browser) |
 | [docs/INSTALL.md](docs/INSTALL.md) | Installing, phones, firewall, moving to a new PC |
 | [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md) | Creating the Google sign-in client and connecting |
 | [docs/BOLT_ON.md](docs/BOLT_ON.md) | Pointing the website at the app's sheet; the column contract |

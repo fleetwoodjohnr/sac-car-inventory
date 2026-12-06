@@ -16,6 +16,9 @@
   collection in PitStop so it sees the new columns.
 - After updating, each listed car's row is rewritten once (to fill the new columns), so it shows
   **Awaiting website refresh** until the website picks it up or you confirm it again.
+- New plain-language guide with a workflow diagram, `docs/how-it-works.html` (open it in a
+  browser): how a car goes from the lot to the website, everyday steps for staff, what managers
+  do, what is stored where, roles and common problems.
 
 ## [0.3.2] - 2026-12-05
 

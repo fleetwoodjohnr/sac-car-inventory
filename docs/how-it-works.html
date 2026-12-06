@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inventory App Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap">
+<style>
+/* VOICE work: a plain staff guide, exact and calm
+   IDEA an engineering process sheet: one route a car takes from the lot to the website and off it
+   PICTURE the system map: phones and NHTSA feed the app, the app's queue feeds Google, the website reads Google
+   COLOUR white, ink #10131a, cobalt #1240e0 title strip and the dealership-computer zone; night #0a0d18
+   TYPE Space Grotesk 600 + Inter
+   LAYOUT cobalt strip with the conclusion, full-width map under it; the map turns vertical below 1100px; guide sections in one 1240px column */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#10131a,#e8ebf4);--ink2:light-dark(#4a5263,#a3abc0);--line:light-dark(#c4cad8,#2f3852);--co:light-dark(#1240e0,#6f8cff);--strip:light-dark(#1240e0,#14246f);--zone:light-dark(#eef2ff,#111a38);--zone2:light-dark(#f4f5f8,#10131c);--card:light-dark(#fff,#161c2d);--gray:light-dark(#eceef2,#262b38);--grayi:light-dark(#3d4452,#c9cede);--amber:light-dark(#fff0c7,#3a2d0a);--amberi:light-dark(#7a5200,#ffd37a);--blue:light-dark(#e3e9ff,#18265a);--bluei:light-dark(#1236b8,#b3c3ff);--green:light-dark(#dcf5e6,#0f3322);--greeni:light-dark(#106b3a,#8fe0b2)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:10px}
+h3{font-size:20px;margin:26px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.strip{background:var(--strip);color:#fff}
+.strip p{color:#fff;font-size:18px;max-width:62ch;margin-top:14px}
+.nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:22px}
+.nav a{color:#fff;font-weight:600;text-underline-offset:4px}
+.lede{color:var(--ink2)}
+figure{margin:0}
+#mapbox{width:100%}
+#map{display:block;width:100%}
+#map text{font-family:Inter,sans-serif;font-size:12px;fill:var(--ink)}
+#map .t{font-weight:600;font-size:13px}
+#map .k text{fill:#fff}
+#map .zt{font-family:"Space Grotesk",Inter,sans-serif;font-size:13px;fill:var(--ink2)}
+figcaption{color:var(--ink2);font-size:15px;margin-top:12px;max-width:80ch}
+.parts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:4px 32px;margin:28px 0 0;padding:0}
+.parts div{border-top:1px solid var(--line);padding:10px 0}
+.parts dt{font-weight:600}
+.parts dd{margin:2px 0 0;color:var(--ink2);font-size:15px}
+.alt{background:var(--zone2)}
+.route{list-style:none;margin:24px 0 0;padding:0;position:relative}
+.route li{display:grid;grid-template-columns:34px minmax(0,1fr) minmax(0,300px);gap:0 20px;padding-bottom:26px;position:relative}
+.route li::before{content:"";position:absolute;left:16px;top:26px;bottom:0;width:3px;background:var(--co)}
+.route li:last-child::before{display:none}
+.dot{width:34px;height:34px;border-radius:50%;background:var(--bg);border:3px solid var(--co);display:grid;place-items:center;font-weight:600;font-size:14px;color:var(--co)}
+.alt .dot{background:var(--zone2)}
+.route h3{margin:3px 0 4px}
+.who{font-size:14px;color:var(--ink2);margin-bottom:6px}
+.see{display:flex;flex-wrap:wrap;gap:6px;align-content:start;padding-top:6px}
+.see small{flex-basis:100%;color:var(--ink2);font-size:13px}
+.b{display:inline-block;border-radius:99px;padding:2px 10px;font-size:13px;font-weight:600;white-space:nowrap}
+.gray{background:var(--gray);color:var(--grayi)}
+.amber{background:var(--amber);color:var(--amberi)}
+.blue{background:var(--blue);color:var(--bluei)}
+.green{background:var(--green);color:var(--greeni)}
+.arr{color:var(--ink2);font-size:13px;align-self:center}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 48px}
+ol.steps,ul.list{margin:0 0 12px;padding-left:22px;max-width:70ch}
+ol.steps li,ul.list li{margin-bottom:6px}
+.k{font-weight:600}
+.note{border-left:3px solid var(--co);padding:4px 0 4px 14px;margin:14px 0;max-width:70ch}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 12px 9px 0;border-bottom:1px solid var(--line)}
+th{font-weight:600;border-bottom:2px solid var(--ink)}
+td.no{color:var(--ink2)}
+footer{color:var(--ink2);font-size:14px}
+a{color:var(--co)}
+.strip a{color:#fff}
+@media(max-width:700px){.route li{grid-template-columns:34px minmax(0,1fr)}.see{grid-column:2}}
+@media(max-width:600px){.strip p{font-size:17px}table{font-size:14px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);font-weight:600;text-align:left;color:var(--ink2)}.stack td:first-child{display:block;text-align:left;font-weight:600;padding-bottom:4px}}
+@media(prefers-reduced-motion:reduce){#token{display:none}}
+</style>
+</head>
+<body>
+
+<header class="strip band"><div class="wrap">
+  <h1>How the inventory app works</h1>
+  <p>Everything is kept on the dealership computer. Staff add cars from a phone or the computer. When a car is published and available, the app copies it to Google, and the website reads that copy. Costs, profit and notes never leave the computer.</p>
+  <nav class="nav" aria-label="Sections">
+    <a href="#map-section">The big picture</a><a href="#trip">A car's trip</a><a href="#everyday">Everyday steps</a><a href="#managers">For managers</a><a href="#where">What goes where</a><a href="#roles">Who can do what</a><a href="#problems">When something's wrong</a>
+  </nav>
+</div></header>
+
+<section class="band" id="map-section"><div class="wrap">
+  <h2>The big picture: the computer keeps the master copy, Google holds a copy for the website</h2>
+  <figure>
+    <div id="mapbox"><svg id="map" role="img" aria-label="Staff phones and NHTSA feed the app on the dealership computer. The app saves to its database, makes daily backups, and its sync queue sends photos to a Google Drive folder, cars for sale to the website sheet and every car's recalls to the NHTSA sheet. The website reads the sheet and the photos."></svg></div>
+    <figcaption>Blue arrows are the path a car for sale takes to the website. The moving dot shows it. If the internet or Google is down, the sync queue waits and tries again, and nothing is lost.</figcaption>
+  </figure>
+  <dl class="parts">
+    <div><dt>Staff phones</dt><dd>Any phone on the dealership Wi-Fi opens the app in its browser. Nothing is installed on the phone.</dd></div>
+    <div><dt>NHTSA</dt><dd>The government's vehicle database. From the VIN it fills in the year, make, model, engine and more, plus recalls and crash-test stars.</dd></div>
+    <div><dt>The app</dt><dd>Surratt Auto Inventory Manager, on the dealership computer. The screens are the same on the computer and on phones.</dd></div>
+    <div><dt>Database</dt><dd>The master copy of every car, photo, price, cost, note, user and Buyer's Guide. It lives only on this computer.</dd></div>
+    <div><dt>Backups</dt><dd>A full copy made every day (14 kept), and before every update or restore. A copy can also go to Google Drive.</dd></div>
+    <div><dt>Sync queue</dt><dd>The app's to-do list for Google. Each change waits here until Google confirms it, retrying if the internet is down.</dd></div>
+    <div><dt>Drive folder</dt><dd>"Surratt Auto Inventory" in Google Drive: a folder per car with its photos and documents. Website photos are shared by link.</dd></div>
+    <div><dt>Website sheet</dt><dd>One tab, "Inventory": a row for each car for sale with every detail and up to 20 photo links. No costs or notes.</dd></div>
+    <div><dt>NHTSA sheet</dt><dd>A private sheet listing every car's recalls, safety ratings and VIN details. The website doesn't read it.</dd></div>
+    <div><dt>Website</dt><dd>PitStop reads the website sheet on its own schedule. The inventory widget shows the cars marked Available.</dd></div>
+  </dl>
+</div></section>
+
+<section class="band alt" id="trip"><div class="wrap">
+  <h2>A car's trip: from the lot to the website, and off it when sold</h2>
+  <p class="lede">The badges on the right are what the app shows on the car at each point.</p>
+  <ol class="route">
+    <li><div class="dot">1</div><div><h3>Add the car</h3><div class="who">Anyone · phone or computer</div><p>Inventory → <span class="k">Add vehicle</span>. Scan the VIN barcode on the door jamb or windshield, take a photo of it, or type it.</p></div>
+      <div class="see"><span class="b gray">Draft</span><span class="b gray">Saved locally</span></div></li>
+    <li><div class="dot">2</div><div><h3>The app fills in the details</h3><div class="who">Automatic · NHTSA</div><p>Year, make, model, trim, engine and more come from the VIN, marked <em>unverified</em> until someone checks them against the car. Recalls and safety stars are looked up too, and checked again every week.</p></div>
+      <div class="see"><small>On the car's page</small><span class="b gray">Unverified</span><span class="b blue">Recalls card</span></div></li>
+    <li><div class="dot">3</div><div><h3>Take photos</h3><div class="who">Anyone · phone camera or files</div><p>The first photo is the main one on the website. The website gets the first 20, in the order you set.</p></div>
+      <div class="see"><span class="b amber">Uploading</span><span class="arr">→</span><span class="b green">Online</span></div></li>
+    <li><div class="dot">4</div><div><h3>Set the price and make it available</h3><div class="who">Anyone</div><p>Enter mileage, colors and the asking price (what the website shows), then <span class="k">Mark available</span>. Purchase and repair costs are seen only by managers.</p></div>
+      <div class="see"><span class="b green">Available</span></div></li>
+    <li><div class="dot">5</div><div><h3>Print the Buyer's Guide</h3><div class="who">Anyone · computer printer</div><p>The FTC window form, filled in with the warranty terms you choose and confirm. Every version is kept; add the signed copy after the sale.</p></div>
+      <div class="see"><small>Saved with the car, and in its Drive folder</small></div></li>
+    <li><div class="dot">6</div><div><h3>Publish</h3><div class="who">Manager</div><p>Press <span class="k">Publish</span>. The car needs a VIN, a price, Available status and at least the minimum number of photos online (1 unless changed in Settings → Website). The app writes its row to the website sheet within moments.</p></div>
+      <div class="see"><span class="b amber">Pending sync</span><span class="arr">→</span><span class="b blue">Synced to sheet</span><span class="arr">→</span><span class="b blue">Awaiting website refresh</span></div></li>
+    <li><div class="dot">7</div><div><h3>Check it on the website</h3><div class="who">Anyone</div><p>The website picks up the sheet on its own schedule. When you see the car there, press <span class="k">I see it on the site</span>. A later change (a new price or photo) goes back to "Awaiting website refresh" until you confirm it again.</p></div>
+      <div class="see"><span class="b green">Verified live</span></div></li>
+    <li><div class="dot">8</div><div><h3>Reserved or sold</h3><div class="who">Anyone</div><p><span class="k">Reserve</span> or <span class="k">Mark sold</span>, and its row is taken off the website sheet by itself. The car, its photos and its paperwork stay in the app (Sold page).</p></div>
+      <div class="see"><span class="b blue">Sold</span><span class="b gray">Unpublished</span></div></li>
+  </ol>
+</div></section>
+
+<section class="band" id="everyday"><div class="wrap">
+  <h2>Everyday steps for staff</h2>
+  <div class="cols">
+    <div>
+      <h3>Sign in on a phone</h3>
+      <ol class="steps"><li>Join the dealership Wi-Fi.</li><li>Open <span class="k">sac-car-inventory.local</span> in the browser, or scan the QR code in Settings → Phones &amp; network on the computer.</li><li>Sign in with your own username and password. On iPhone, Share → <span class="k">Add to Home Screen</span> gives you an app icon.</li></ol>
+      <h3>Add a car</h3>
+      <ol class="steps"><li>Inventory → <span class="k">Add vehicle</span> (or the button on the Dashboard).</li><li><span class="k">Scan</span> and point at the VIN barcode. If it won't read, use <span class="k">Take or choose photo</span> close up, or type the VIN.</li><li>Check what was found, then <span class="k">Add with these details</span>.</li><li>Fill in mileage, colors and anything missing, then <span class="k">Save changes</span> (bottom bar).</li></ol>
+      <h3>Photos</h3>
+      <ul class="list"><li><span class="k">Take photos</span> opens the camera; take several in a row. <span class="k">Choose files</span> picks from the phone.</li><li>Arrows reorder, the star makes a photo the main one, the crop button straightens or crops, Rotate left / right turns it.</li><li>"Uploading" turns to "Online" once the photo is on Google Drive.</li></ul>
+    </div>
+    <div>
+      <h3>Price and status</h3>
+      <ul class="list"><li>The <span class="k">asking price</span> is what the website shows.</li><li><span class="k">Mark available</span>, <span class="k">Reserve</span> and <span class="k">Mark sold</span> change the status. Reserved and sold cars come off the website by themselves.</li></ul>
+      <h3>Recalls and safety ratings</h3>
+      <p>Each car's page has a <span class="k">Recalls and safety ratings (NHTSA)</span> card: crash-test stars and every recall for that year, make and model. "Do not drive" and "Park outside" recalls are marked. <span class="k">Check again</span> looks now. Recalls are listed per model; whether this car's were repaired needs its VIN at nhtsa.gov/recalls.</p>
+      <h3>Buyer's Guide</h3>
+      <ol class="steps"><li>On the car: <span class="k">Buyer's Guide</span>.</li><li>Choose English or Spanish, <span class="k">As Is</span> or <span class="k">Implied Warranties Only</span>, and any dealer or other warranties.</li><li>Tick <span class="k">I confirm these warranty terms are correct</span>, then <span class="k">Preview</span> or <span class="k">Save and open</span>, and print.</li><li>After the customer signs: <span class="k">Add signed copy</span>.</li></ol>
+      <p class="note">The app fills in the official form with what you choose; it doesn't decide which terms apply. Ask a manager if you aren't sure.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band alt" id="managers"><div class="wrap">
+  <h2>For managers and administrators</h2>
+  <div class="cols">
+    <div>
+      <h3>Setting up once</h3>
+      <ol class="steps"><li>Install the app on the dealership computer and follow the setup screens: administrator account, dealership details, phones, Google.</li><li>Sign in to Google (Settings → Google). The app makes the "Surratt Auto Inventory" Drive folder and the website sheet.</li><li>In PitStop, point the <span class="k">sac-car-inventory</span> collection at the website sheet and refresh the collection. Paste <span class="k">website/pitstop-inventory-widget.html</span> into one HTML widget on the inventory page.</li><li>Add each person in Settings → Users, and show staff the phone address.</li></ol>
+      <h3>Keeping Google in step</h3>
+      <ul class="list"><li>Saving a car sends it to Google straight away. <span class="k">Synchronization</span> shows anything waiting or failed, with the reason; <span class="k">Retry all failed</span> tries again.</li><li>A full sync runs every night at 3:00 AM (Settings → Application). If the computer was off, it runs when the app next starts.</li><li>Don't edit the sheets by hand: the next change overwrites the app's cells. Use <span class="k">Resync everything</span> if someone did.</li><li>Don't trash the "Surratt Auto Inventory" Drive folder. If it goes missing, the app moves to a new one and says so in Settings → Google.</li></ul>
+    </div>
+    <div>
+      <h3>Backups and moving computers</h3>
+      <ul class="list"><li>Backups → <span class="k">Back up now</span> or <span class="k">Download</span>. Restoring replaces everything; type RESTORE to confirm. The data from before is kept.</li><li>New computer: download a backup on the old one, install on the new one, then Backups → <span class="k">Restore from a file…</span> and sign in to Google again.</li></ul>
+      <h3>Updates</h3>
+      <ul class="list"><li>Settings → Updates → <span class="k">Check</span>. The app backs up, installs and restarts. On Fedora it asks for the computer's administrator password.</li><li>By hand on Fedora, install the new file over the old one: <span class="k">sudo dnf install ./…x86_64.rpm</span>. Removing the app first starts it empty, and your data waits as a "before-reinstall" backup in Backups; restore it there.</li></ul>
+      <h3>Many cars at once</h3>
+      <ul class="list"><li>Inventory → <span class="k">Import</span> takes a spreadsheet, a folder or zip of photos named by VIN or stock number, or a dealer or auction web page. Imported cars start unpublished.</li><li>Inventory → <span class="k">CSV</span> / <span class="k">Excel</span> exports the cars shown. Costs are included only for people allowed to see them.</li></ul>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="where"><div class="wrap">
+  <h2>What goes where: private things stay on the computer</h2>
+  <table class="stack">
+    <thead><tr><th>Information</th><th>Dealership computer</th><th>Website sheet</th><th>NHTSA sheet</th><th>Drive folder</th></tr></thead>
+    <tbody>
+      <tr><td>Year, make, model, price, mileage, colors, description, features</td><td>Yes</td><td>Cars for sale</td><td>Year, make, model, trim only</td><td class="no">No</td></tr>
+      <tr><td>Photos</td><td>Yes, originals</td><td>Links to the first 20</td><td class="no">No</td><td>Originals and website copies</td></tr>
+      <tr><td>Recalls, safety ratings, VIN details</td><td>Yes</td><td class="no">No</td><td>Every car</td><td class="no">No</td></tr>
+      <tr><td>Buyer's Guides and documents</td><td>Yes</td><td class="no">No</td><td class="no">No</td><td>Yes</td></tr>
+      <tr><td>Costs, profit, sold price, notes</td><td>Yes</td><td class="no">Never</td><td class="no">Never</td><td class="no">Never</td></tr>
+      <tr><td>Users and passwords</td><td>Yes</td><td class="no">Never</td><td class="no">Never</td><td class="no">Never</td></tr>
+      <tr><td>Backups</td><td>Yes, 14 kept</td><td class="no">No</td><td class="no">No</td><td>If turned on</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section class="band alt" id="roles"><div class="wrap">
+  <h2>Who can do what</h2>
+  <table class="stack">
+    <thead><tr><th>Role</th><th>Can</th></tr></thead>
+    <tbody>
+      <tr><td>Administrator</td><td>Everything</td></tr>
+      <tr><td>Inventory manager</td><td>Everything except users, settings, backups, updates and permanent deletion</td></tr>
+      <tr><td>Employee</td><td>View, add and edit cars (photos, status, sold), make Buyer's Guides</td></tr>
+      <tr><td>Viewer</td><td>View the inventory</td></tr>
+    </tbody>
+  </table>
+  <p style="margin-top:14px">Costs, profit and notes show only for people allowed to see them (administrators and managers). Sign-ins last 12 hours of inactivity, or 30 days with "Keep me signed in".</p>
+</div></section>
+
+<section class="band" id="problems"><div class="wrap">
+  <h2>When something's wrong</h2>
+  <table class="stack">
+    <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><td>A car isn't on the website</td><td>Open the car: its Website card lists what's missing (photos, price, Available, Publish). Then check Synchronization. The website refreshes on its own schedule.</td></tr>
+      <tr><td>Sync failed (red badge)</td><td>Synchronization shows the reason. Fix it (often Google sign-in or the internet), then Retry.</td></tr>
+      <tr><td>"Can't reach the Inventory Manager" on a phone</td><td>Join the dealership Wi-Fi and make sure the computer is on. Try the IP address shown in Settings → Phones &amp; network.</td></tr>
+      <tr><td>Phone camera won't open</td><td>Use the https address and trust its certificate (Settings → Phones &amp; network), or use Take or choose photo.</td></tr>
+      <tr><td>"This page is out of date"</td><td>Reload the page.</td></tr>
+      <tr><td>Someone else changed the same car</td><td>Your edits stay on screen; reload to see theirs.</td></tr>
+      <tr><td>Forgot password</td><td>An administrator resets it in Settings → Users.</td></tr>
+      <tr><td>A notice in Settings → Google</td><td>The Drive folder or sheet moved. Follow its links; if the website read the old sheet, point PitStop at the new one.</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<footer class="band alt"><div class="wrap">Written for Surratt Auto Inventory Manager 0.3.3. More detail in the repository's docs: ADMIN_GUIDE, EMPLOYEE_QUICKSTART, INSTALL, GOOGLE_SETUP and BOLT_ON.</div></footer>
+
+<script>
+{
+const NODES=[
+  {id:'phone',t:'Staff phones',d:['add cars & photos','on dealership Wi-Fi'],s:0,l:0},
+  {id:'nhtsa',t:'NHTSA',d:['VIN details,','recalls, ratings'],s:0,l:2},
+  {id:'app',t:'The app',d:['same screens on','computer & phones'],s:1,l:0},
+  {id:'db',t:'Database',d:['the master copy:','cars, costs, notes'],s:1,l:1,k:'key'},
+  {id:'bak',t:'Backups',d:['every day, 14 kept','+ before updates'],s:1,l:2},
+  {id:'q',t:'Sync queue',d:['sends each change,','retries if offline'],s:2,l:1},
+  {id:'drive',t:'Drive folder',d:['a folder per car:','photos, documents'],s:3,l:0},
+  {id:'sheet',t:'Website sheet',d:['Inventory tab:','cars for sale'],s:3,l:1,k:'out'},
+  {id:'nsheet',t:'NHTSA sheet',d:['every car, private:','recalls, ratings'],s:3,l:2},
+  {id:'site',t:'Website',d:['PitStop shows','Available cars'],s:4,l:1}
+];
+const ZONES=[{t:'Where it starts',a:0,b:0},{t:'On the dealership computer',a:1,b:2,k:1},{t:'In your Google account',a:3,b:3},{t:'The website',a:4,b:4}];
+const EDGES=[['phone','app','Wi-Fi'],['app','db','saves'],['nhtsa','db','VIN data'],['db','bak','daily'],['db','q','changes',1],['q','drive','photos',1],['q','sheet','for sale',1],['q','nsheet','all cars'],['drive','site','photos',1],['sheet','site','reads',1]];
+const ROUTE=[['db','q'],['q','sheet'],['sheet','site']];
+const svg=document.getElementById('map'),box=document.getElementById('mapbox');
+const tw=(s,px,b)=>s.length*px*(b?.62:.56);
+const hit=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+let lastW=0;
+function draw(){
+  const W=Math.round(box.clientWidth);
+  if(!W||W===lastW)return;
+  lastW=W;
+  const wide=W>=1100,pos={},zr=[];
+  let H,nw,subs;
+  if(wide){
+    const sw=W/5,top=38,rh=108;
+    nw=Math.min(158,sw-84);subs=true;
+    NODES.forEach(n=>pos[n.id]={x:sw*(n.s+.5),y:top+rh*(n.l+.5)});
+    H=top+rh*3+6;
+    ZONES.forEach(z=>zr.push({x:sw*z.a+4,y:0,w:sw*(z.b-z.a+1)-8,h:H,z,ty:24}));
+  }else{
+    const lw=W/3;nw=Math.min(196,lw*.88);subs=nw>=136;
+    const rh=subs?104:82,th=34,ys=[];let y=0;
+    ZONES.forEach(z=>{const y0=y;y+=th;for(let s=z.a;s<=z.b;s++){ys[s]=y+rh/2;y+=rh;}zr.push({x:0,y:y0,w:W,h:y-y0,z,ty:y0+22});y+=8;});
+    H=y-8;
+    NODES.forEach(n=>pos[n.id]={x:lw*(n.l+.5),y:ys[n.s]});
+  }
+  const rects={},nodeSvg=[];
+  NODES.forEach(n=>{
+    const p=pos[n.id],fs=nw<120?12:13;
+    const lines=tw(n.t,fs,1)>nw-14?n.t.split(' '):[n.t];
+    const sub=subs?n.d:[];
+    const h=22+lines.length*16+sub.length*15;
+    const r={x:p.x-nw/2,y:p.y-h/2,w:nw,h};rects[n.id]=r;
+    let ty=r.y+12+fs;
+    const txt=lines.map(l=>{const s=`<text class="t" x="${p.x}" y="${ty}" text-anchor="middle" style="font-size:${fs}px">${l}</text>`;ty+=16;return s;}).join('')
+      +sub.map(l=>{const s=`<text x="${p.x}" y="${ty+1}" text-anchor="middle">${l.replace(/&/g,'&amp;')}</text>`;ty+=15;return s;}).join('');
+    const fill=n.k==='key'?'var(--co)':'var(--card)',stroke=n.k?'var(--co)':'var(--line)',sw=n.k==='out'?2.2:1.2;
+    nodeSvg.push(`<g class="${n.k==='key'?'k':''}"><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>${txt}</g>`);
+  });
+  const ends=(a,b)=>{
+    const A=pos[a],B=pos[b],dx=B.x-A.x,dy=B.y-A.y,L=Math.hypot(dx,dy);
+    const f=r=>Math.min(dx?r.w/2/Math.abs(dx):1e9,dy?r.h/2/Math.abs(dy):1e9);
+    const ta=f(rects[a])+3/L,tb=1-f(rects[b])-3/L;
+    return [{x:A.x+dx*ta,y:A.y+dy*ta},{x:A.x+dx*tb,y:A.y+dy*tb}];
+  };
+  const lines=[],pills=[],placed=[],segs=EDGES.map(([a,b])=>ends(a,b));
+  const zones=zr.map(r=>{
+    const fill=r.z.k?'var(--zone)':'var(--zone2)',w=tw(r.z.t,13,1);
+    let tx=r.x+12;
+    if(!wide){
+      const cross=segs.filter(([p,q])=>(p.y-r.ty)*(q.y-r.ty)<0).map(([p,q])=>p.x+(q.x-p.x)*(r.ty-p.y)/(q.y-p.y));
+      const opts=[r.x+12,r.x+r.w-12-w,r.x+(r.w-w)/2];
+      tx=opts.map(x=>[x,cross.filter(c=>c>x-8&&c<x+w+8).length]).sort((a,b)=>a[1]-b[1])[0][0];
+    }
+    placed.push({x:tx-6,y:r.ty-15,w:w+12,h:21});
+    return [`<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="10" fill="${fill}"/>`,`<rect x="${tx-6}" y="${r.ty-15}" width="${w+12}" height="21" rx="4" fill="${fill}"/><text class="zt" x="${tx}" y="${r.ty}">${r.z.t}</text>`];
+  });
+  EDGES.forEach(([a,b,lab,hot],i)=>{
+    const [p,q]=segs[i];
+    const c=hot?'var(--co)':'var(--ink2)';
+    lines.push(`<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}" stroke="${c}" stroke-width="${hot?2.4:1.5}" marker-end="url(#${hot?'ah':'ag'})"/>`);
+    const pw=tw(lab,12)+14,ph=20;
+    for(const t of [.5,.38,.62]){
+      const cx=p.x+(q.x-p.x)*t,cy=p.y+(q.y-p.y)*t,r={x:cx-pw/2,y:cy-ph/2,w:pw,h:ph};
+      const pad={x:r.x-3,y:r.y-3,w:r.w+6,h:r.h+6};
+      if(Object.values(rects).some(n=>hit(pad,n))||placed.some(o=>hit(pad,o)))continue;
+      placed.push(r);
+      pills.push(`<rect x="${r.x}" y="${r.y}" width="${pw}" height="${ph}" rx="10" fill="var(--bg)" stroke="${c}" stroke-width="1"/><text x="${cx}" y="${cy+4}" text-anchor="middle">${lab}</text>`);
+      break;
+    }
+  });
+  const zoneFields=zones.map(z=>z[0]).join(''),zoneTitles=zones.map(z=>z[1]).join('');
+  let token='';
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    const pts=ROUTE.map(([a,b])=>ends(a,b));
+    const d='M'+pts.map(([p,q])=>`${p.x},${p.y} L${q.x},${q.y}`).join(' L');
+    token=`<circle id="token" r="6" fill="var(--co)" stroke="var(--bg)" stroke-width="2"><animateMotion dur="3.6s" repeatCount="indefinite" path="${d}"/></circle>`;
+  }
+  const mk=(id,c)=>`<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="${c}"/></marker>`;
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svg.style.height=H+'px';
+  svg.innerHTML=`<defs>${mk('ah','var(--co)')}${mk('ag','var(--ink2)')}</defs>${zoneFields}${lines.join('')}${token}${zoneTitles}${nodeSvg.join('')}${pills.join('')}`;
+}
+document.querySelectorAll('table.stack').forEach(t=>{
+  const head=[...t.rows[0].cells].map(c=>c.textContent);
+  [...t.tBodies[0].rows].forEach(r=>[...r.cells].forEach((c,i)=>{if(i)c.dataset.l=head[i];}));
+});
+const ro=new ResizeObserver(draw);
+ro.observe(box);
+draw();
+}
+</script>
+</body>
+</html>
