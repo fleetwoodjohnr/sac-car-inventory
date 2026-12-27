@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.4] - 2026-12-26
+
+**After updating, every phone signs in again at a new address:** `https://sac-car-inventory.local`. Scan
+the QR code in Settings → Phones & network and follow the steps once to install the computer's
+certificate. Old bookmarks open those steps. The dealership computer itself stays signed in.
+
+A security review of the whole app. Stored passwords were already safe (salted argon2id hashes).
+
+- **Phones use the app over https only**, so passwords and inventory are encrypted on the Wi-Fi.
+- Costs, notes and device addresses are no longer sent to accounts that aren't allowed to see them, on
+  the Dashboard and in the activity log. Network settings go only to people who can change them.
+- Someone who manages users but isn't an administrator can't give out permissions they don't have, or
+  change an administrator's account.
+- "They must choose their own password" is now enforced before anything else opens.
+- Changing your password signs out your other devices.
+- The limit on password guesses can no longer be worked around, and covers changing a password too.
+- Importing from a web page or photo addresses only reaches the public internet, and very large or
+  malformed pages can't stop the app.
+- Backups no longer hold sign-ins, so restoring one can't sign a removed device back in.
+- On Linux only your own computer account can open the data folder.
+- A file the app can't read no longer stops the whole program.
+- New certificates only cover the dealership network. Yours is kept, so phones that already have it
+  don't need a new one; SECURITY.md explains how to replace it.
+
 ## [0.3.3] - 2026-12-05
 
 - **The website spreadsheet has one tab, Inventory, with every detail of each listed car.** After

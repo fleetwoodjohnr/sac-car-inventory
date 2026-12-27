@@ -78,7 +78,8 @@ changed form is stored as *pending* and is used only after an administrator appr
   day a week at a time (a time missed while the computer was off runs when the app next starts),
   or Off. A backup is also made before every restore and every update.
 - Backups → Back up now / Download. Restore only on the dealership computer: type RESTORE to
-  confirm. The data from before the restore is kept beside it.
+  confirm. The data from before the restore is kept beside it. Backups aren't encrypted: keep copies
+  where only managers can get at them.
 - **Moving to another computer** (or setting one up with your data): Backups → Download on the
   old one; on the new one install the app, finish setup, then Backups → **Restore from a file…**.
   Everything is replaced: vehicles, photos, documents, users and their passwords, settings and
@@ -146,6 +147,7 @@ passwords are removed from them.
 | Problem | Check |
 | --- | --- |
 | Phones can't connect | Same Wi-Fi? Network server on (Settings → Phones & network)? Firewall (INSTALL.md)? Try the IP address instead of `.local`. |
-| Phone camera won't open | Use the https address and trust the certificate (Settings → Phones & network). |
+| Phone shows a page of steps instead of the app | That's the http address: install the certificate if you haven't, then open the **https** address and bookmark it. |
+| Phone says the connection isn't private, or the camera won't open | Install the certificate (scan the QR code in Settings → Phones & network and follow the steps). |
 | Vehicle not on the website | Vehicle page → Website card lists what's missing; Synchronization shows failures; the website refreshes on its own schedule. |
 | "This page is out of date" | Reload the page (the security token changed after signing in elsewhere). |

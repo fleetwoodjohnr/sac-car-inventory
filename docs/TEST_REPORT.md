@@ -1,20 +1,20 @@
 # Test report
 
-Last run: 2026-12-05 (0.3.3), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
+Last run: 2026-12-26 (0.3.4), locally on Fedora 45 (x86_64), Rust stable, Node 24. The GitHub workflows
 (CI on Ubuntu and Windows, Release) first ran on the `v0.1.0` push; see the repository's Actions tab.
 
 ## Automated (CI runs these on Ubuntu and Windows once pushed)
 
 | Suite | Result | Covers |
 | --- | --- | --- |
-| `cargo test -p sac-core` | 91 passed (+1 live NHTSA check, run by hand) | below |
+| `cargo test -p sac-core` | 107 passed (+1 live NHTSA check, run by hand) | below |
 | `npm test` (vitest) | 7 passed | Buyer's Guide term clean-up, permissions helper, query strings, money formatting, matching import photos to vehicles |
 | `node --test scripts/release-manifest.test.mjs` | 3 passed | signature verification (tampered bytes, wrong version, bad key), all four packages required, URL/name normalization, release notes |
 | `npm run e2e` (Playwright, Linux) | passed | real server + real UI, below |
 | `sac-inventory --self-test` | passed | migrations, integrity, both Buyer's Guides fill, web app built in, OCR models found |
 | `cargo clippy -D warnings`, `cargo fmt --check`, `tsc` | clean | |
 
-### Backend (91 tests)
+### Backend (107 tests)
 
 - **API and security** (through the real router): setup only from this computer and only once;
   DNS-rebinding Host refused (421); public client IPs refused (403); cross-site writes and writes
@@ -24,6 +24,16 @@ Last run: 2026-12-05 (0.3.3), locally on Fedora 45 (x86_64), Rust stable, Node 2
   events with no id still carry data, so browsers deliver them; an import returns the saved
   vehicles' ids; reading a web page for import refuses this computer, the local network, plain http and
   non-web addresses.
+- **Security review (0.3.4)**: someone who manages users can't give or change permissions they don't
+  have, or sign an administrator out; viewers get no costs, notes, addresses or account events from the
+  Dashboard, and the activity log hides costs from people who can't see them; padded usernames and
+  attempts sent at the same moment still get five guesses; a given password opens nothing until it's
+  replaced; a new password signs other devices out; plain http on the network refuses to sign in while
+  https works with the app's certificate; a new certificate authority can't vouch for internet sites;
+  typed addresses can't reach private networks directly, by name or by redirect; endless and
+  hostile pages don't stop the app; backups hold no sessions and a restore revives none; the data folder is
+  private; the update signs phones out and keeps this computer signed in. The first five were also run
+  against 0.3.3, where they fail.
 - **Website sheet**: against a fake Sheets API, one sync writes updates before deletes, targets
   the right row by VIN, deletes only the app's own row, appends new vehicles, holds back a
   vehicle whose photos aren't online, never sends a private value (costs, notes), and sets
@@ -104,9 +114,18 @@ text), upload a photo, import from Inventory → Import a zip holding the templa
 photo named after the VIN (unzipped in the browser), turn that photo before importing and check
 it was saved turned, turn it back with Rotate left on the vehicle, see the NHTSA recalls card,
 open every page, mark the
-vehicle sold, create an employee, sign in as that employee on a phone-sized screen and confirm no
-cost figures are shown. Fails on any browser console or page error. Secrets are kept in memory
+vehicle sold, create an employee, sign in as that employee on a phone-sized screen, choose
+their own password (nothing opens before that) and confirm no cost figures are shown. Fails on any
+browser console or page error. Secrets are kept in memory
 (`SAC_SECRET_STORE=memory`), never in the real keyring.
+
+### Phones over https (manual, 0.3.4)
+
+A throwaway copy on this computer's Wi-Fi address: the http address showed the setup steps and refused
+to sign in; the certificate's fingerprint matched Settings; https worked by name and by address with the
+certificate installed, was refused without it, and refused TLS 1.1. A copy of a real 0.3.3 database
+opened with its accounts and settings unchanged. Not tested: installing the
+certificate on a real iPhone or Android phone.
 
 ### Phones and `.local` (manual, 0.2.0)
 
@@ -148,8 +167,8 @@ refused to publish without the two Windows packages.
 
 - Windows installers aren't code-signed: SmartScreen warns on first install.
 - `drive.file` means the app can't open sheets it didn't create; existing inventory comes in by import.
-- Phones need the app's certificate trusted for https and live camera scanning; without it they
-  read VINs from photos.
+- Phones need the app's certificate installed once; without it the browser warns on every visit and
+  the camera may stay blocked (VINs can still be read from photos).
 - "Verified live" is a person's confirmation unless the website has per-vehicle pages.
 - The sheet carries 20 photos (MainPhoto, Photo2…Photo20); the website shows Photo7 and up only
   once its widget is set up for those columns.

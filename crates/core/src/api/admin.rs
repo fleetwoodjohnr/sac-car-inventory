@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -98,7 +99,7 @@ async fn login(
     headers: HeaderMap,
     Json(b): Json<Login>,
 ) -> AppResult<Response> {
-    core.limiter.check(&ip, &b.username)?;
+    core.limiter.attempt(&ip, &b.username)?;
     let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(200).collect::<String>();
     let res = core.tx(|c| {
         let r = auth::login(c, &b.username, &b.password, b.remember, &ip, &ua);
@@ -115,14 +116,8 @@ async fn login(
         )?;
         Ok(r)
     })?;
-    let (user, token) = match res {
-        Ok(x) => x,
-        Err(e) => {
-            core.limiter.failed(&ip, &b.username);
-            return Err(e);
-        }
-    };
-    core.limiter.succeeded(&b.username);
+    let (user, token) = res?;
+    core.limiter.succeeded(&ip, &b.username);
     let max_age = if b.remember { 30 * 86400 } else { 12 * 3600 };
     let mut r = Json(user_json(&core, &user, &token)?).into_response();
     r.headers_mut().insert(header::SET_COOKIE, cookie(&token, max_age, https.is_some_and(|h| h.0.0)));
@@ -146,10 +141,13 @@ struct PasswordChange {
 }
 
 async fn change_password(State(core): S, me: Me, Json(b): Json<PasswordChange>) -> J {
+    auth::check_new_password(&b.current, &b.new)?;
+    core.limiter.attempt(&me.ip, &me.user.username)?;
     core.tx(|c| {
-        auth::change_own_password(c, &me.user.id, &b.current, &b.new)?;
+        auth::change_own_password(c, &me.user.id, &me.token, &b.current, &b.new)?;
         audit::record(c, &me.actor(), "auth.password_change", None, "Changed own password", None, None)
     })?;
+    core.limiter.succeeded(&me.ip, &me.user.username);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -210,6 +208,7 @@ async fn create_user(State(core): S, me: Me, Json(u): Json<NewUser>) -> J {
     me.require("users.manage")?;
     let user = core.tx(|c| {
         let user = auth::create_user(c, &u)?;
+        auth::may_manage(&me.user, &user)?;
         audit::record(c, &me.actor(), "users.create", None, &format!("Created user {} ({})", user.username, user.role), None, None)?;
         Ok(user)
     })?;
@@ -220,7 +219,9 @@ async fn update_user(State(core): S, me: Me, Path(id): Path<String>, Json(p): Js
     me.require("users.manage")?;
     let user = core.tx(|c| {
         let before = auth::get_user(c, &id)?;
+        auth::may_manage(&me.user, &before)?;
         let user = auth::update_user(c, &id, &p)?;
+        auth::may_manage(&me.user, &user)?;
         // Turning someone off, changing their role or password signs them out everywhere.
         if p.active == Some(false) || p.role.is_some() || p.password.is_some() || p.overrides.is_some() {
             auth::revoke_user_sessions(c, &id)?;
@@ -240,6 +241,10 @@ async fn sessions(State(core): S, me: Me) -> J {
 async fn revoke_session(State(core): S, me: Me, Path(id): Path<String>) -> J {
     me.require("users.manage")?;
     core.tx(|c| {
+        let owner: Option<String> = c.query_row("SELECT user_id FROM user_sessions WHERE id = ?1", [&id], |r| r.get(0)).optional()?;
+        if let Some(owner) = owner {
+            auth::may_manage(&me.user, &auth::get_user(c, &owner)?)?;
+        }
         auth::revoke_session(c, &id)?;
         audit::record(c, &me.actor(), "users.session_revoke", None, "Signed out a session", None, None)
     })?;
@@ -253,8 +258,12 @@ async fn get_settings(State(core): S, me: Me) -> J {
     let autostart = core.host.autostart();
     // Everyone sees dealership and display settings; integration details only for managers.
     let admin = me.user.can("settings.manage");
+    let mut a = json!(a);
+    if let Some(o) = a.as_object_mut().filter(|_| !admin) {
+        o.remove("server");
+    }
     Ok(Json(
-        json!({"dealership": d, "app": a, "website": w, "google": if admin { json!(g) } else { Value::Null }, "autostart": autostart, "bundle": core.host.bundle(), "data_dir": if admin { json!(core.paths.root) } else { Value::Null }, "secret_store": core.secret_store}),
+        json!({"dealership": d, "app": a, "website": w, "google": if admin { json!(g) } else { Value::Null }, "autostart": autostart, "bundle": core.host.bundle(), "data_dir": if admin { json!(core.paths.root) } else { Value::Null }, "secret_store": if admin { json!(core.secret_store) } else { Value::Null }}),
     ))
 }
 
@@ -498,7 +507,7 @@ async fn template_csv(_me: Me) -> Response {
 
 async fn network(State(core): S, _me: Me) -> J {
     let lan = core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    // The name, so phones never see a port number or a certificate warning; else the address.
+    // The setup page (plain http, so no certificate warning), by name; else by address.
     let best = lan.mdns_url.clone().or(lan.http_url.clone()).or(lan.https_url.clone());
     let qr = best.as_deref().map(crate::net::qr_svg).transpose()?;
     Ok(Json(json!({"status": lan, "interfaces": crate::net::interfaces(), "qr_svg": qr, "os": std::env::consts::OS})))
@@ -555,7 +564,7 @@ async fn firewall(State(core): S, me: Me, _l: Local) -> J {
 const ALLOW_PHONES: &str = include_str!("../../linux/allow-phones.sh");
 
 /// The local certificate authority, for phones to trust (public information).
-async fn ca_cert(State(core): S) -> AppResult<Response> {
+pub async fn ca_cert(State(core): S) -> AppResult<Response> {
     let der = crate::net::ca_der(&core.paths.tls())?;
     Ok(file_response(der, "application/x-x509-ca-cert", "surratt-inventory-ca.cer", false))
 }
@@ -647,14 +656,22 @@ async fn backup_upload_restore(State(core): S, me: Me, _l: Local, mut mp: Multip
 
 // ---------------------------------------------------------------- activity log
 
+fn entries(core: &Core, me: &Me, q: &audit::Query) -> AppResult<Vec<audit::Entry>> {
+    let mut rows = core.read(|c| audit::search(c, q))?;
+    if !me.user.can("vehicles.costs") {
+        audit::hide_costs(&mut rows);
+    }
+    Ok(rows)
+}
+
 async fn audit_search(State(core): S, me: Me, Query(q): Query<audit::Query>) -> J {
     me.require("audit.view")?;
-    Ok(Json(json!(core.read(|c| audit::search(c, &q))?)))
+    Ok(Json(json!(entries(&core, &me, &q)?)))
 }
 
 async fn audit_csv(State(core): S, me: Me, Query(q): Query<audit::Query>) -> AppResult<Response> {
     me.require("audit.view")?;
-    let rows = core.read(|c| audit::search(c, &audit::Query { limit: Some(100_000), ..q }))?;
+    let rows = entries(&core, &me, &audit::Query { limit: Some(100_000), ..q })?;
     Ok(file_response(audit::csv(&rows)?, "text/csv", "activity-log.csv", false))
 }
 

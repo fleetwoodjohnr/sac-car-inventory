@@ -755,7 +755,7 @@ pub async fn verify_live(core: &Arc<Core>, vehicle_id: &str) -> AppResult<Outcom
         return Ok(Outcome::Done("Nothing to check".into()));
     }
     let url = page_url(&w, &v, &slug_for(&v));
-    let seen = match core.http.get_text(&url, "the dealership website").await {
+    let seen = match core.http.get_public_text(&url, "the dealership website").await {
         Ok(body) => body.to_uppercase().contains(&v.vin.to_uppercase()),
         Err(_) => false,
     };

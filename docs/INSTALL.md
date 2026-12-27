@@ -27,14 +27,18 @@ be skipped and done later in Settings (the website options are in Settings → W
 
 1. Settings → Phones & network → turn on **Let phones and other computers … use the app**.
 2. Scan the QR code with the phone (on the dealership Wi-Fi), or type
-   **`http://sac-car-inventory.local`** — no port number. The computer's IP address is shown too,
-   for the rare phone or Wi-Fi network that can't use `.local` names.
-3. Everyone signs in with their own username and password.
+   **`http://sac-car-inventory.local`**. That page has the steps for iPhone, Android and Windows
+   to install this computer's certificate. Each phone does this once.
+3. Check that the certificate's SHA-256 fingerprint on the phone matches the one in Settings →
+   Phones & network on the computer.
+4. Open **`https://sac-car-inventory.local`** and sign in with your own username and password.
+   Bookmark it or add it to the home screen. The computer's IP address is shown too, for the rare
+   phone or Wi-Fi network that can't use `.local` names.
 
-**Live camera scanning needs https.** Browsers only allow the camera on secure pages. The app
-serves `https://sac-car-inventory.local` with its own certificate. Each phone has to trust that certificate once
-(Settings → Phones & network shows the steps for iPhone and Android, and the fingerprint to check).
-Without it, phones can still read a VIN from a photo they take.
+**The app itself only works over https** (since 0.3.4), so passwords and inventory are encrypted on
+the Wi-Fi; browsers also need it for live camera scanning. A phone without the certificate shows a
+"not private" warning each time. You can continue past it, but then the phone can't tell this
+computer from someone imitating it, so install the certificate.
 
 Only devices on private networks (192.168.x.x, 10.x.x.x, 172.16–31.x.x) can connect.
 
@@ -44,13 +48,13 @@ Only devices on private networks (192.168.x.x, 10.x.x.x, 172.16–31.x.x) can co
   Choose **Private networks**. If you clicked Cancel: Windows Security → Firewall & network
   protection → Allow an app through firewall → tick Surratt Auto Inventory Manager for Private.
   Windows needs nothing else. If another program already uses port 80 (IIS, another web server),
-  the app uses 8080 instead and says so on the Phones & network page.
+  the app uses 8080 (or 8443 for 443) instead and says so on the Phones & network page.
 - **Fedora:** installing the RPM does this for you. It lets programs use the standard web ports
   (a `net.ipv4.ip_unprivileged_port_start = 80` setting in `/etc/sysctl.d/60-sac-inventory.conf`;
   Fedora otherwise keeps ports below 1024 for root) and opens 80/tcp, 443/tcp and mDNS (5353/udp)
   in firewalld. Uninstalling undoes both. With the AppImage, or if phones still can't connect,
   press Settings → Phones & network → **Allow phones to connect** once (asks for your password).
-  Until then the app uses port 8080 and the address shows it.
+  Until then the app uses ports 8080 and 8443 and the addresses show them.
 
 ## Running in the background
 

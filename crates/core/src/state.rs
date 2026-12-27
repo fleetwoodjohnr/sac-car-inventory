@@ -55,6 +55,10 @@ impl Paths {
         for d in [self.root.clone(), self.photos(), self.documents(), self.templates(), self.backups(), self.tls(), self.logs()] {
             std::fs::create_dir_all(d)?;
         }
+        // Costs, password hashes and backups are in here: only this account may look inside. Not
+        // fatal where the disk has no permissions (a USB stick).
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&self.root, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         Ok(())
     }
     /// A path relative to the data root, refusing anything that could escape it.
@@ -350,8 +354,10 @@ impl Core {
             }
         };
         let mut guard = self.lock();
+        let mut signed_in = vec![];
         if let Some(conn) = guard.as_ref() {
             crate::backup::create(conn, &self.paths, "pre-restore")?;
+            signed_in = crate::auth::open_sessions(conn)?;
         }
         *guard = None;
         let keep = self.paths.root.join(format!("previous-{ts}"));
@@ -390,7 +396,11 @@ impl Core {
             *guard = Some(Self::open_db(&self.paths)?);
             return Err(e);
         }
-        *guard = Some(Self::open_db(&self.paths)?);
+        let conn = Self::open_db(&self.paths)?;
+        if let Err(e) = crate::auth::keep_sessions(&conn, &signed_in) {
+            tracing::warn!("keeping sign-ins after the restore: {e}");
+        }
+        *guard = Some(conn);
         drop(guard);
         self.emit("all", None);
         Ok(manifest)
@@ -510,5 +520,18 @@ mod tests {
         let Reinstalled::KeptAt(aside) = fresh_after_reinstall(&stamp, &root) else { panic!("should keep the folder") };
         assert_eq!(std::fs::read(aside.join("photos/v/x.jpg")).unwrap(), b"jpeg");
         assert!(!root.join("backups").exists() && !root.join("inventory.db").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_account_can_open_the_data_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        // A folder made by an earlier version, open to other accounts.
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, PermissionsExt::from_mode(0o755)).unwrap();
+        Paths::new(root.clone()).ensure().unwrap();
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }

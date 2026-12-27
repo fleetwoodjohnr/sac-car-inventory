@@ -74,6 +74,10 @@ impl FromRequestParts<Arc<Core>> for Me {
                 return Err(AppError::Forbidden("This page is out of date. Reload it and try again.".into()));
             }
         }
+        // A password someone else set only gets as far as replacing it.
+        if user.must_change_password && !matches!(parts.uri.path(), "/api/session" | "/api/password" | "/api/logout") {
+            return Err(AppError::Forbidden("Choose your own password first.".into()));
+        }
         Ok(Me { user, token, ip: peer(parts).to_string() })
     }
 }
@@ -101,9 +105,13 @@ impl FromRequestParts<Arc<Core>> for ClientIp {
     }
 }
 
+/// A Host header without its port.
+fn host_name(host: &str) -> &str {
+    host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host)
+}
+
 fn host_allowed(host: &str, core: &Core) -> bool {
-    let name = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);
-    let name = name.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let name = host_name(host).trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     if name.parse::<IpAddr>().is_ok() || name == "localhost" {
         return true;
     }
@@ -202,6 +210,31 @@ pub fn router(core: Arc<Core>, https: bool) -> Router {
         .layer(axum::middleware::from_fn_with_state(core.clone(), guard))
         .layer(axum::Extension(admin::Https(https)))
         .with_state(core)
+}
+
+/// All that plain http offers on the network: this computer's certificate and how to install it.
+/// Signing in and everything after it is https only, so passwords can't be read off the Wi-Fi.
+fn phone_setup_router(core: Arc<Core>) -> Router {
+    Router::new()
+        .route("/ca.cer", axum::routing::get(admin::ca_cert))
+        .route("/api/{*path}", axum::routing::any(|| async { AppError::Forbidden("Open the app at its https address.".into()) }))
+        .fallback(phone_setup)
+        .layer(axum::middleware::from_fn_with_state(core.clone(), guard))
+        .with_state(core)
+}
+
+async fn phone_setup(State(core): S, headers: HeaderMap) -> axum::response::Html<String> {
+    // The same name or address the phone just used ([`guard`] only lets this computer's through).
+    let host = host_name(headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or(""));
+    let https = core.lan.lock().unwrap_or_else(|e| e.into_inner()).https_url.clone();
+    let port = https.and_then(|u| reqwest::Url::parse(&u).ok()).and_then(|u| u.port_or_known_default());
+    let body = match port {
+        Some(p) => include_str!("phone_setup.html").replace("{app}", &crate::net::url("https", host, p)),
+        None => "<h1>Surratt Auto Inventory</h1><p>The secure address isn't running. On the dealership computer, open Settings → Phones &amp; network to see why.</p>".into(),
+    };
+    axum::response::Html(format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Surratt Auto Inventory</title><style>body{{font:17px/1.5 system-ui,sans-serif;max-width:34rem;margin:0 auto;padding:1.25rem;color:#1c2430;background:#fff}}h1{{font-size:1.4rem}}h2{{font-size:1.1rem;margin-top:1.75rem}}a.b{{display:inline-block;padding:.7rem 1.1rem;border-radius:.6rem;background:#1f3a5f;color:#fff;text-decoration:none;font-weight:600}}li{{margin:.4rem 0}}</style><body>{body}</body></html>"
+    ))
 }
 
 // ---------------------------------------------------------------- listeners
@@ -311,12 +344,12 @@ pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
     let mut fell_back = false;
     let first = ips.first().cloned().unwrap_or_else(|| "127.0.0.1".into());
     let host = format!("{}.local", s.hostname);
-    // Plain HTTP.
+    // Plain http: only the page that sets phones up for https.
     let mut http_port = None;
     if let Some((l, port)) = bind_port(bind, s.port, &mut errors, &mut fell_back) {
         let _ = l.set_nonblocking(true);
         let h = axum_server::Handle::new();
-        let svc = router(core.clone(), false).into_make_service_with_connect_info::<SocketAddr>();
+        let svc = phone_setup_router(core.clone()).into_make_service_with_connect_info::<SocketAddr>();
         match axum_server::from_tcp(l) {
             Ok(server) => {
                 let server = server.handle(h.clone());
@@ -332,34 +365,34 @@ pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
             Err(e) => errors.push(format!("Port {port}: {e}")),
         }
     }
-    // HTTPS (needed by phones for live camera scanning and installing the app).
+    // The app itself, over https.
     let mut https_port = None;
-    if s.https {
-        match crate::net::certificates(&core.paths.tls(), &s.hostname, &ips).and_then(|t| Ok((tls_config(&t)?, t.ca_fingerprint))) {
-            Ok((cfg, fp)) => {
-                if let Some((l, port)) = bind_port(bind, s.https_port, &mut errors, &mut fell_back) {
-                    let _ = l.set_nonblocking(true);
-                    let h = axum_server::Handle::new();
-                    let svc = router(core.clone(), true).into_make_service_with_connect_info::<SocketAddr>();
-                    match axum_server::from_tcp_rustls(l, cfg) {
-                        Ok(server) => {
-                            let server = server.handle(h.clone());
-                            tokio::spawn(async move {
-                                if let Err(e) = server.serve(svc).await {
-                                    tracing::error!("HTTPS server stopped: {e}");
-                                }
-                            });
-                            handles.push(h);
-                            status.https_url = Some(crate::net::url("https", &first, port));
-                            status.ca_fingerprint = Some(fp);
-                            https_port = Some(port);
-                        }
-                        Err(e) => errors.push(format!("HTTPS port {port}: {e}")),
+    match crate::net::certificates(&core.paths.tls(), &s.hostname, &s.extra_hosts, &ips)
+        .and_then(|t| Ok((tls_config(&t)?, t.ca_fingerprint)))
+    {
+        Ok((cfg, fp)) => {
+            if let Some((l, port)) = bind_port(bind, s.https_port, &mut errors, &mut fell_back) {
+                let _ = l.set_nonblocking(true);
+                let h = axum_server::Handle::new();
+                let svc = router(core.clone(), true).into_make_service_with_connect_info::<SocketAddr>();
+                match axum_server::from_tcp_rustls(l, cfg) {
+                    Ok(server) => {
+                        let server = server.handle(h.clone());
+                        tokio::spawn(async move {
+                            if let Err(e) = server.serve(svc).await {
+                                tracing::error!("HTTPS server stopped: {e}");
+                            }
+                        });
+                        handles.push(h);
+                        status.https_url = Some(crate::net::url("https", &first, port));
+                        status.ca_fingerprint = Some(fp);
+                        https_port = Some(port);
                     }
+                    Err(e) => errors.push(format!("HTTPS port {port}: {e}")),
                 }
             }
-            Err(e) => errors.push(e.to_string()),
         }
+        Err(e) => errors.push(e.to_string()),
     }
     if fell_back {
         errors.push(PORT_FIX.into());

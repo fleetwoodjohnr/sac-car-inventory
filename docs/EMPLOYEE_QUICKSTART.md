@@ -1,7 +1,11 @@
 # Quick start (phone)
 
-Open the address your manager gave you (or scan the QR code on the dealership computer) while on
-the dealership Wi-Fi, and sign in. On iPhone: Share → **Add to Home Screen** to get an app icon.
+**First time:** on the dealership Wi-Fi, scan the QR code on the dealership computer (Settings →
+Phones & network) and follow the steps on the page to install the certificate.
+
+After that, open **https://sac-car-inventory.local** and sign in. On iPhone: Share → **Add to Home
+Screen** to get an app icon. If a manager gave you a password, the app asks you to choose your own
+first. Never type your password on a page whose address starts with `http://`.
 
 ## Add a vehicle
 

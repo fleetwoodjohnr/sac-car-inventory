@@ -101,6 +101,15 @@ fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).map(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok()).unwrap_or(false)
 }
 
+/// Someone who manages users but isn't an administrator can't give out, or change an account that
+/// has, a permission they don't have themselves; otherwise "manage users" would mean every permission.
+pub fn may_manage(actor: &User, target: &User) -> AppResult<()> {
+    if actor.role == "admin" || (target.role != "admin" && target.permissions.iter().all(|p| actor.can(p))) {
+        return Ok(());
+    }
+    Err(AppError::Forbidden("Only an administrator can give or change permissions you don't have yourself.".into()))
+}
+
 /// A hash to compare against when the username doesn't exist, so timing doesn't reveal it.
 fn dummy_hash() -> &'static str {
     static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -217,13 +226,26 @@ pub fn update_user(conn: &Connection, id: &str, p: &UserPatch) -> AppResult<User
     get_user(conn, id)
 }
 
-pub fn change_own_password(conn: &Connection, id: &str, current: &str, new: &str) -> AppResult<()> {
+pub fn check_new_password(current: &str, new: &str) -> AppResult<()> {
+    check_password_rules(new)?;
+    if new == current {
+        return Err(AppError::invalid("new", "Choose a password that's different from the current one."));
+    }
+    Ok(())
+}
+
+/// Change a password and sign the user out everywhere except the session making the change.
+pub fn change_own_password(conn: &Connection, id: &str, token: &str, current: &str, new: &str) -> AppResult<()> {
+    check_new_password(current, new)?;
     let hash: String = conn.query_row("SELECT password_hash FROM users WHERE id = ?1", [id], |r| r.get(0))?;
     if !verify_password(&hash, current) {
         return Err(AppError::invalid("current", "Your current password isn't right."));
     }
-    check_password_rules(new)?;
     conn.execute("UPDATE users SET password_hash = ?1, must_change_password = 0 WHERE id = ?2", params![hash_password(new)?, id])?;
+    conn.execute(
+        "UPDATE user_sessions SET revoked_at = ?1 WHERE user_id = ?2 AND token_hash <> ?3 AND revoked_at IS NULL",
+        params![db::now(), id, token_hash(token)],
+    )?;
     Ok(())
 }
 
@@ -353,6 +375,27 @@ pub fn revoke_user_sessions(conn: &Connection, user_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Who is signed in belongs to this computer, not to a backup (which holds no sessions): a restore
+/// carries the open ones over with [`keep_sessions`], and ended ones never come back.
+pub fn open_sessions(conn: &Connection) -> AppResult<Vec<Vec<rusqlite::types::Value>>> {
+    let mut st = conn.prepare(
+        "SELECT id, user_id, token_hash, created_at, last_seen_at, expires_at, remember, ip, user_agent FROM user_sessions WHERE revoked_at IS NULL",
+    )?;
+    let rows = st.query_map([], |r| (0..9).map(|i| r.get(i)).collect())?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn keep_sessions(conn: &Connection, open: &[Vec<rusqlite::types::Value>]) -> AppResult<()> {
+    for s in open {
+        conn.execute(
+            "INSERT INTO user_sessions (id, user_id, token_hash, created_at, last_seen_at, expires_at, remember, ip, user_agent)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2)",
+            rusqlite::params_from_iter(s),
+        )?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- sign-in rate limiting
 
 const WINDOW: Duration = Duration::from_secs(15 * 60);
@@ -363,30 +406,40 @@ const PER_IP: usize = 20;
 #[derive(Default)]
 pub struct Limiter(Mutex<HashMap<String, Vec<Instant>>>);
 
+/// The same account however the name is typed: `login` ignores spaces around it and its case.
+fn limiter_keys(ip: &str, username: &str) -> (String, String) {
+    (format!("ip:{ip}"), format!("user:{}", username.trim().to_lowercase().chars().take(64).collect::<String>()))
+}
+
 impl Limiter {
-    fn count(&self, key: &str) -> usize {
+    /// Count an attempt, or refuse it when there were too many. Counted before the password is
+    /// checked, so many sent at once can't all get in first; [`Limiter::succeeded`] takes it back.
+    pub fn attempt(&self, ip: &str, username: &str) -> AppResult<()> {
+        let (ip, user) = limiter_keys(ip, username);
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let v = m.entry(key.into()).or_default();
-        v.retain(|t| t.elapsed() < WINDOW);
-        v.len()
-    }
-    pub fn check(&self, ip: &str, username: &str) -> AppResult<()> {
-        if self.count(&format!("ip:{ip}")) >= PER_IP || self.count(&format!("user:{}", username.to_lowercase())) >= PER_USER {
-            return Err(AppError::TooMany("Too many failed sign-ins. Wait 15 minutes and try again.".into()));
+        if m.len() > 10_000 {
+            // Only expired entries go: a flood can't reset anyone's count.
+            m.retain(|_, v| v.iter().any(|t| t.elapsed() < WINDOW));
+        }
+        for (key, max) in [(&ip, PER_IP), (&user, PER_USER)] {
+            if m.get(key).is_some_and(|v| v.iter().filter(|t| t.elapsed() < WINDOW).count() >= max) {
+                return Err(AppError::TooMany("Too many failed sign-ins. Wait 15 minutes and try again.".into()));
+            }
+        }
+        for key in [ip, user] {
+            let v = m.entry(key).or_default();
+            v.retain(|t| t.elapsed() < WINDOW);
+            v.push(Instant::now());
         }
         Ok(())
     }
-    pub fn failed(&self, ip: &str, username: &str) {
+    pub fn succeeded(&self, ip: &str, username: &str) {
+        let (ip, user) = limiter_keys(ip, username);
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if m.len() > 10_000 {
-            m.clear(); // ponytail: crude memory cap; a flood only resets counters.
+        m.remove(&user);
+        if let Some(v) = m.get_mut(&ip) {
+            v.pop();
         }
-        for k in [format!("ip:{ip}"), format!("user:{}", username.to_lowercase())] {
-            m.entry(k).or_default().push(Instant::now());
-        }
-    }
-    pub fn succeeded(&self, username: &str) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&format!("user:{}", username.to_lowercase()));
     }
 }
 
@@ -490,12 +543,37 @@ mod tests {
     #[test]
     fn limiter_blocks_after_five() {
         let l = Limiter::default();
-        for _ in 0..5 {
-            l.check("ip", "Bob").unwrap();
-            l.failed("ip", "bob");
+        for name in ["Bob", "bob", " bob", "BOB\t", "bob  "] {
+            l.attempt("ip", name).unwrap();
         }
-        assert!(l.check("other-ip", "BOB").is_err());
-        l.succeeded("bob");
-        assert!(l.check("ip", "bob").is_ok());
+        assert!(l.attempt("other-ip", " BOB ").is_err(), "spaces and case don't start a new count");
+        l.succeeded("ip", "bob");
+        assert!(l.attempt("ip", "bob").is_ok());
+    }
+
+    #[test]
+    fn limiter_survives_bursts_and_floods() {
+        let l = Limiter::default();
+        let passed = std::thread::scope(|s| {
+            let all: Vec<_> = (0..40)
+                .map(|i| {
+                    s.spawn({
+                        let l = &l;
+                        move || l.attempt(&format!("ip{i}"), "boss").is_ok()
+                    })
+                })
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+        });
+        assert_eq!(passed, PER_USER, "attempts sent at once count one by one");
+        for i in 0..10_100 {
+            let _ = l.attempt(&format!("flood{i}"), &format!("nobody{i}"));
+        }
+        assert!(l.attempt("fresh", "boss").is_err(), "a flood of other names resets nothing");
+        // Signing in fine never uses up an address's attempts.
+        for _ in 0..PER_IP * 2 {
+            l.attempt("office", "ann").unwrap();
+            l.succeeded("office", "ann");
+        }
     }
 }

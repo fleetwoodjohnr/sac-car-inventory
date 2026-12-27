@@ -65,6 +65,22 @@ pub fn is_private(ip: &IpAddr) -> bool {
     }
 }
 
+/// On the public internet. For addresses people type or import (web pages, photos): those must
+/// never lead to this computer or a device on the dealership network.
+pub fn is_public(ip: &IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            !(is_private(&IpAddr::V4(v)) || a == 0 || a >= 224 || (a, b, c) == (192, 0, 0) || (a == 198 && b & 0xfe == 18))
+        }
+        // Global unicast, without the ranges that carry an IPv4 address inside (Teredo, 6to4).
+        IpAddr::V6(v) => {
+            let s = v.segments();
+            s[0] & 0xe000 == 0x2000 && (s[0], s[1]) != (0x2001, 0) && s[0] != 0x2002
+        }
+    }
+}
+
 pub fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
     let (ip, bits) = s.trim().split_once('/').unwrap_or((s.trim(), ""));
     let ip: IpAddr = ip.parse().ok()?;
@@ -116,6 +132,19 @@ fn ca_params() -> AppResult<rcgen::CertificateParams> {
     Ok(p)
 }
 
+/// What a new authority may vouch for: this computer's names and private addresses, nothing on the
+/// internet, so a stolen key can't imitate other websites to phones that trust it. An authority made
+/// before 0.3.4 stays as it is: phones already trust it.
+fn private_only(extra_hosts: &[String]) -> rcgen::NameConstraints {
+    use rcgen::{CidrSubnet, GeneralSubtree};
+    let names = ["local", "localhost"].into_iter().map(String::from).chain(extra_hosts.iter().cloned()).map(GeneralSubtree::DnsName);
+    // The ranges `is_private` accepts.
+    let nets =
+        ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "::1", "fc00::/7", "fe80::/10"];
+    let nets = nets.into_iter().filter_map(parse_cidr).map(|(ip, bits)| GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(ip, bits)));
+    rcgen::NameConstraints { permitted_subtrees: names.chain(nets).collect(), excluded_subtrees: vec![] }
+}
+
 fn tls_err(e: impl std::fmt::Display) -> AppError {
     AppError::Other(format!("Certificate error: {e}"))
 }
@@ -138,14 +167,16 @@ pub struct Tls {
 
 /// The local CA (made once, kept in tls/) and a fresh server certificate for this computer's
 /// current names and addresses, signed by it. Phones trust the CA once.
-pub fn certificates(dir: &Path, hostname: &str, ips: &[String]) -> AppResult<Tls> {
+pub fn certificates(dir: &Path, hostname: &str, extra_hosts: &[String], ips: &[String]) -> AppResult<Tls> {
     std::fs::create_dir_all(dir)?;
     let (ca_key_path, ca_path) = (dir.join("ca-key.pem"), dir.join("ca.pem"));
     let ca_key = match std::fs::read_to_string(&ca_key_path).ok().and_then(|p| rcgen::KeyPair::from_pem(&p).ok()) {
         Some(k) if ca_path.exists() => k,
         _ => {
             let k = rcgen::KeyPair::generate().map_err(tls_err)?;
-            let cert = ca_params()?.self_signed(&k).map_err(tls_err)?;
+            let mut p = ca_params()?;
+            p.name_constraints = Some(private_only(extra_hosts));
+            let cert = p.self_signed(&k).map_err(tls_err)?;
             write_private(&ca_key_path, &k.serialize_pem())?;
             std::fs::write(&ca_path, cert.pem())?;
             k
@@ -154,10 +185,12 @@ pub fn certificates(dir: &Path, hostname: &str, ips: &[String]) -> AppResult<Tls
     let ca_pem = std::fs::read_to_string(&ca_path)?;
     let issuer = rcgen::Issuer::new(ca_params()?, &ca_key);
     let mut names = vec![format!("{hostname}.local"), "localhost".to_string()];
+    names.extend(extra_hosts.iter().cloned());
     names.dedup();
     let mut p = rcgen::CertificateParams::new(names).map_err(tls_err)?;
     for ip in ips.iter().map(String::as_str).chain(["127.0.0.1"]) {
-        if let Ok(a) = ip.parse::<IpAddr>() {
+        // One address outside the authority's limits would make phones refuse the whole certificate.
+        if let Some(a) = ip.parse::<IpAddr>().ok().filter(is_private) {
             p.subject_alt_names.push(rcgen::SanType::IpAddress(a));
         }
     }
@@ -234,6 +267,35 @@ mod tests {
     }
 
     #[test]
+    fn what_counts_as_public() {
+        let public = |s: &str| is_public(&s.parse::<IpAddr>().unwrap());
+        for ip in ["8.8.8.8", "142.250.80.46", "2607:f8b0:4006:80f::200e"] {
+            assert!(public(ip), "{ip}");
+        }
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.20.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.251",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "fd00::1",
+            "ff02::fb",
+            "::ffff:192.168.1.1",
+            "2002:c0a8:0101::1",
+            "64:ff9b::c0a8:101",
+        ] {
+            assert!(!public(ip), "{ip}");
+        }
+    }
+
+    #[test]
     fn urls_leave_out_default_ports() {
         assert_eq!(url("http", "sac-car-inventory.local", 80), "http://sac-car-inventory.local/");
         assert_eq!(url("https", "10.0.0.5", 443), "https://10.0.0.5/");
@@ -244,11 +306,44 @@ mod tests {
     #[test]
     fn certificates_keep_the_ca() {
         let dir = tempfile::tempdir().unwrap();
-        let a = certificates(dir.path(), "sac-car-inventory", &["192.168.1.20".into()]).unwrap();
-        let b = certificates(dir.path(), "sac-car-inventory", &["192.168.1.21".into()]).unwrap();
+        let a = certificates(dir.path(), "sac-car-inventory", &[], &["192.168.1.20".into()]).unwrap();
+        let b = certificates(dir.path(), "sac-car-inventory", &[], &["192.168.1.21".into()]).unwrap();
         assert_eq!(a.ca_pem, b.ca_pem, "phones trust the CA once; new addresses get new server certificates");
         assert_ne!(a.cert_pem, b.cert_pem);
         assert!(ca_der(dir.path()).unwrap().len() > 300);
         assert!(qr_svg("http://sac-car-inventory.local/").unwrap().contains("<svg"));
+    }
+
+    /// Phones accept this computer's certificate, but nothing its authority says about the internet.
+    #[test]
+    fn a_new_authority_only_covers_the_local_network() {
+        use rustls::client::WebPkiServerVerifier;
+        use rustls::client::danger::ServerCertVerifier;
+        use rustls::pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject};
+        let dir = tempfile::tempdir().unwrap();
+        // A public address on this computer is left out rather than spoiling the certificate.
+        let ips = ["192.168.1.20".to_string(), "8.8.4.4".to_string()];
+        let t = certificates(dir.path(), "sac-car-inventory", &["cars.lan".into()], &ips).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca_der(dir.path()).unwrap().into()).unwrap();
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let phone = WebPkiServerVerifier::builder_with_provider(roots.into(), provider).build().unwrap();
+        let accepts = |cert: &CertificateDer<'_>, name: &str| {
+            phone.verify_server_cert(cert, &[], &ServerName::try_from(name.to_string()).unwrap(), &[], UnixTime::now()).is_ok()
+        };
+        let mine = CertificateDer::from_pem_slice(t.cert_pem.as_bytes()).unwrap();
+        for name in ["sac-car-inventory.local", "cars.lan", "192.168.1.20", "127.0.0.1"] {
+            assert!(accepts(&mine, name), "{name}");
+        }
+        // Someone who stole the authority's key makes a certificate for another site.
+        let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(dir.path().join("ca-key.pem")).unwrap()).unwrap();
+        let forged = |name: &str| {
+            let p = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap();
+            let cert = p.signed_by(&rcgen::KeyPair::generate().unwrap(), &rcgen::Issuer::new(ca_params().unwrap(), &key)).unwrap();
+            accepts(cert.der(), name)
+        };
+        assert!(forged("other.local"), "the forgery itself is sound");
+        assert!(!forged("www.example.com") && !forged("8.8.8.8"));
     }
 }

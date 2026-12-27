@@ -29,10 +29,16 @@
   avoid it, set the ports back to 8080/8443 under Settings → Phones & network → Advanced and
   delete `/etc/sysctl.d/60-sac-inventory.conf`. The firewall opens 80/tcp, 443/tcp and 5353/udp
   (mDNS).
-- Everyone signs in. Passwords are hashed with argon2id; sessions are random tokens kept only as a
+- Everyone signs in. Passwords are never stored: only an argon2id hash with a random salt for each
+  one, which can't be turned back into the password. Sessions are random tokens kept only as a
   SHA-256 hash, in an HttpOnly, SameSite=Strict cookie (Secure over https). Sessions expire after
   12 hours idle or 30 days with "keep me signed in", and can be ended from Settings → Users.
-  Failed sign-ins are rate-limited per username and per device and recorded.
+  Changing your password signs out your other devices.
+- Password guesses are limited per username (5 in 15 minutes) and per device (20) and recorded. The
+  trade-off: someone on the network can make a username wait 15 minutes by guessing wrong on purpose.
+- A password an administrator sets with "they must choose their own" opens nothing until it's replaced.
+- Someone who manages users but isn't an administrator can't give, or change an account that has, a
+  permission they don't have themselves.
 - Every change needs a CSRF token derived from the session, and requests from other websites
   (by `Sec-Fetch-Site` / `Origin`) are refused.
 - First-run administrator creation, Google sign-in, restore and opening files are allowed only
@@ -44,8 +50,29 @@
 
 The app makes its own certificate authority (kept in the data folder's `tls/`, key readable only
 by the user) and a certificate for this computer. Phones that trust it get https, which the
-camera needs. Check the fingerprint shown in Settings → Phones & network when installing it.
-Plain http on the private network is also served (photo-based VIN reading works there).
+camera needs. Check the fingerprint shown in Settings → Phones & network when installing it: the
+certificate itself is downloaded over plain http, so that comparison is what proves it's the right one.
+
+The app and its API answer the network over https only. Plain http serves just the certificate and
+the steps to install it. (Before 0.3.4 phones could sign in over http; updating signs them all out.)
+
+An authority made by 0.3.4 or later can only vouch for `.local` names, `localhost`, configured extra
+host names and private addresses, so a stolen key can't imitate other websites. One made earlier has no such limit
+and is kept, because phones already trust it. To replace it: close the app, delete the `tls` folder in
+the data folder, open the app, then remove the old certificate from each phone and install the new one.
+
+## Addresses people type
+
+Reading a web page or photos by address (Import) and checking the website only connect to https on the
+public internet. The address is checked at the moment of connecting and again at every redirect, so
+it can't lead to this computer or a device on the dealership network. Answers over 20 MB are cut off.
+
+## Files and backups
+
+- On Linux only your own computer account can open the data folder.
+- Backups hold everything needed to start again: costs, notes, users and their password hashes. They
+  don't hold Google tokens or who is signed in, so a restore never signs a removed device back in.
+  **They aren't encrypted.** Keep copies (a USB stick, a shared drive) where only managers can get at them.
 
 ## Updates and packages
 

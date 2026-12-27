@@ -10,6 +10,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_default_ports.sql"),
     include_str!("../migrations/0003_photos_nhtsa.sql"),
     include_str!("../migrations/0004_one_sheet.sql"),
+    include_str!("../migrations/0005_https_only.sql"),
 ];
 
 pub fn schema_version() -> i64 {
@@ -220,5 +221,29 @@ mod tests {
         assert!(ins("c", "s1", "", "draft").is_err(), "stock numbers are case-insensitive unique");
         conn.execute("UPDATE vehicles SET status = 'sold' WHERE id = 'a'", []).unwrap();
         ins("d", "S3", "1HGCM82633A004352", "draft").unwrap();
+    }
+
+    #[test]
+    fn https_update_signs_phones_out_but_not_this_computer() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for m in &MIGRATIONS[..4] {
+            conn.execute_batch(m).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute("INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u', 'boss', 'Boss', 'h', 'admin', 't')", [])
+            .unwrap();
+        for ip in ["127.0.0.1", "192.168.1.9"] {
+            conn.execute("INSERT INTO user_sessions (id, user_id, token_hash, created_at, last_seen_at, expires_at, ip) VALUES (?1, 'u', ?1, 't', 't', 't', ?1)", [ip])
+                .unwrap();
+        }
+        migrate(&mut conn, |_, _| Ok(())).unwrap();
+        let open: Vec<String> = conn
+            .prepare("SELECT ip FROM user_sessions WHERE revoked_at IS NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(open, ["127.0.0.1"]);
     }
 }

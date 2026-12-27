@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Car, ClipboardCheck, DatabaseBackup, FileText, Gauge, LogOut, Menu, RefreshCw, ScanLine, Settings as Cog, Tag, X } from "lucide-react";
-import { ApiError, api, can, get, post, setCsrf, useLiveUpdates, type Session, type SyncSummary } from "./api";
-import { Badge, Button, Spinner, TextInput, cx } from "./ui";
+import { Activity, Car, DatabaseBackup, FileText, Gauge, LogOut, Menu, RefreshCw, ScanLine, Settings as Cog, Tag, X } from "lucide-react";
+import { ApiError, can, get, post, setCsrf, useLiveUpdates, type Session, type SyncSummary } from "./api";
+import { Badge, Button, ErrorBox, Spinner, TextInput, cx } from "./ui";
 import Login from "./pages/Login";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -50,7 +50,7 @@ export default function App() {
     staleTime: 60_000,
   });
   useTheme(setup.data?.theme);
-  useLiveUpdates(!!session.data);
+  useLiveUpdates(!!session.data && !session.data.user.must_change_password);
 
   if (setup.isLoading || session.isLoading) return <Spinner />;
   if (setup.error || session.error)
@@ -74,6 +74,8 @@ export default function App() {
           ) : (
             <Login />
           )
+        ) : s.user.must_change_password ? (
+          <ChangePassword name={s.user.display_name} />
         ) : !s.setup_complete && can(s, "settings.manage") ? (
           <Setup status={st} session={s} />
         ) : (
@@ -159,7 +161,6 @@ function Shell({ session }: { session: Session }) {
           <img src="/brand/surratt-mark.png" alt="" className="size-7" />
           <span className="font-semibold">Surratt Auto Inventory</span>
         </header>
-        {session.user.must_change_password && <ChangePasswordBanner />}
         {can(session, "updates.manage") && <UpdateBanner />}
         <main className="min-w-0 flex-1 overflow-auto p-3 sm:p-5">
           <Suspense fallback={<Spinner />}>
@@ -185,28 +186,43 @@ function Shell({ session }: { session: Session }) {
   );
 }
 
-function ChangePasswordBanner() {
+/** Shown instead of the app until a password set by an administrator is replaced (the server refuses everything else too). */
+function ChangePassword({ name }: { name: string }) {
   const [cur, setCur] = useState("");
   const [nw, setNw] = useState("");
-  const [err, setErr] = useState("");
-  const save = async () => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
     try {
-      await api("/api/password", { body: { current: cur, new: nw } });
+      await post("/api/password", { current: cur, new: nw });
       location.reload();
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(e);
+      setBusy(false);
     }
   };
+  const logout = async () => {
+    await post("/api/logout").catch(() => {});
+    location.href = "/";
+  };
   return (
-    <div className="no-print flex flex-wrap items-end gap-2 border-b border-warn/30 bg-warn-soft px-4 py-3">
-      <ClipboardCheck className="size-5 text-warn" aria-hidden />
-      <span className="font-medium">Choose your own password to continue.</span>
-      <TextInput className="max-w-56" label="Current password" type="password" value={cur} onChange={setCur} autoComplete="current-password" />
-      <TextInput className="max-w-56" label="New password (10+ characters)" type="password" value={nw} onChange={setNw} autoComplete="new-password" />
-      <Button variant="primary" onClick={save}>
-        Save
-      </Button>
-      {err && <span className="text-danger">{err}</span>}
+    <div className="flex min-h-full items-center justify-center bg-side p-4">
+      <form onSubmit={save} className="flex w-full max-w-sm flex-col gap-3 rounded-2xl bg-panel p-6 shadow-2xl">
+        <h1 className="text-lg font-semibold">Choose your own password</h1>
+        <p className="text-text-2">Welcome, {name}. The password you were given works once; pick one only you know.</p>
+        <TextInput label="Current password" type="password" value={cur} onChange={setCur} autoComplete="current-password" required autoFocus />
+        <TextInput label="New password" type="password" value={nw} onChange={setNw} autoComplete="new-password" hint="At least 10 characters." required />
+        <ErrorBox error={err} />
+        <Button type="submit" variant="primary" busy={busy}>
+          Save and continue
+        </Button>
+        <Button variant="ghost" onClick={logout}>
+          Sign out
+        </Button>
+      </form>
     </div>
   );
 }

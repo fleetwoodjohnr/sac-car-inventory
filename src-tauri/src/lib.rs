@@ -311,7 +311,7 @@ fn quit(app: &AppHandle) {
     let c = core(app);
     let (confirm, pending) =
         c.read(|x| Ok((sac_core::settings::app(x)?.confirm_quit, sac_core::sync::summary(x)?))).unwrap_or((true, Default::default()));
-    let lan = c.lan.lock().unwrap_or_else(|e| e.into_inner()).http_url.is_some();
+    let lan = c.lan.lock().unwrap_or_else(|e| e.into_inner()).https_url.is_some();
     let busy = pending.queued + pending.running > 0;
     if confirm && (busy || lan) {
         let mut why = vec![];

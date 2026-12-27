@@ -429,7 +429,7 @@ pub fn next_stock_number(conn: &Connection) -> AppResult<String> {
     let max = st
         .query_map([&prefix], |r| r.get::<_, String>(0))?
         .filter_map(Result::ok)
-        .filter_map(|s| s[prefix.len().min(s.len())..].parse::<u64>().ok())
+        .filter_map(|s| s.get(prefix.len()..)?.parse::<u64>().ok())
         .max()
         .unwrap_or(1000);
     Ok(format!("{prefix}{}", max + 1))
@@ -1164,5 +1164,16 @@ mod tests {
         let d = generate_description(&conn, &v.id).unwrap();
         assert!(d.contains("silver exterior") && d.contains("182,000 miles") && d.contains("Sunroof"));
         assert!(!d.to_lowercase().contains("warranty") && !d.to_lowercase().contains("accident"));
+    }
+
+    #[test]
+    fn next_stock_number_survives_odd_numbers() {
+        let conn = db::open_memory().unwrap();
+        // "_" matches any letter in the search, including ones longer than a byte.
+        let d = crate::settings::Dealership { stock_prefix: "S_".into(), ..Default::default() };
+        crate::settings::save_dealership(&conn, &d).unwrap();
+        let i = Input { stock_number: Some("Sé5".into()), make: Some("Honda".into()), ..Default::default() };
+        create(&conn, &Actor::system(), &i).unwrap();
+        assert_eq!(next_stock_number(&conn).unwrap(), "S_1001");
     }
 }

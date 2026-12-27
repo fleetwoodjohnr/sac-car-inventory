@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "src-tauri"]
 
 [workspace.package]
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 license = "MIT"
 rust-version = "1.90"
@@ -26,7 +26,6 @@ unwrap_used = "warn"
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
 strip = true
 
 # Image decoding and text recognition are unusably slow unoptimized.

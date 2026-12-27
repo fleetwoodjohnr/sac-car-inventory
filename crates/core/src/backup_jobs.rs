@@ -1,7 +1,8 @@
 //! Backup scheduling and history around [`crate::backup`]: automatic and manual backups,
 //! optional copies to the Google Drive "Backups" folder, and restores. Backups hold the
-//! database, photos, documents and templates; never passwords or Google tokens (those live
-//! in the OS keyring, so a restored copy reconnects Google once).
+//! database (users with their password hashes too, but not who is signed in), photos, documents
+//! and templates; never Google tokens (those live in the OS keyring, so a restored copy
+//! reconnects Google once).
 
 use crate::audit::{self, Actor};
 use crate::backup;

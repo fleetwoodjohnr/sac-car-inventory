@@ -68,6 +68,12 @@ fn stamp() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string()
 }
 
+/// Sign-ins aren't part of a backup: restoring one must not sign a lost phone or a removed session
+/// back in. Overwritten rather than just unlinked, so nothing is left in the file.
+fn forget_sessions(conn: &Connection) -> AppResult<()> {
+    Ok(conn.execute_batch("PRAGMA secure_delete = ON; DELETE FROM user_sessions;")?)
+}
+
 /// Write a backup zip into `dir` (file name derived from reason + time) and return its path.
 pub fn create(conn: &Connection, paths: &Paths, reason: &str) -> AppResult<PathBuf> {
     let dir = paths.backups();
@@ -86,6 +92,7 @@ pub fn create_at(conn: &Connection, paths: &Paths, out: &Path, reason: &str) -> 
     let result = (|| {
         let snap = tmp.join(DB_NAME);
         conn.execute("VACUUM INTO ?1", [snap.to_string_lossy()])?;
+        forget_sessions(&Connection::open(&snap)?)?;
         let mut entries: Vec<(String, PathBuf)> = vec![(DB_NAME.into(), snap)];
         for dir in DATA_DIRS {
             walk(&paths.root.join(dir), dir, &mut entries)?;
@@ -194,6 +201,7 @@ pub fn verify_and_extract(zip_path: &Path, scratch: &Path) -> AppResult<Manifest
         return Err(AppError::msg("Backup database has broken references and cannot be restored safely."));
     }
     db::migrate(&mut conn, |_, _| Ok(()))?;
+    forget_sessions(&conn)?; // backups made before 0.3.4 still have them
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     drop(conn);
     Ok(m)
@@ -353,5 +361,47 @@ mod tests {
         }
         let err = verify_and_extract(&evil, &root.path().join("out")).unwrap_err().to_string();
         assert!(err.contains("unexpected path"), "{err}");
+    }
+
+    /// Neither a new backup nor one made before 0.3.4 (which held sessions) signs anyone in.
+    #[test]
+    fn restoring_never_brings_sessions_back() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::new(root.path().join("data"));
+        paths.ensure().unwrap();
+        let conn = db::open(&paths.db(), |_, _| Ok(())).unwrap();
+        let token = "f00d".repeat(16);
+        conn.execute("INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u', 'boss', 'Boss', 'h', 'admin', 't')", [])
+            .unwrap();
+        conn.execute("INSERT INTO user_sessions (id, user_id, token_hash, created_at, last_seen_at, expires_at) VALUES ('s', 'u', ?1, 't', 't', 't')", [&token])
+            .unwrap();
+        let has_token = |db: &[u8]| db.windows(token.len()).any(|w| w == token.as_bytes());
+
+        let new = create(&conn, &paths, "manual").unwrap();
+        let mut db_file = vec![];
+        zip::ZipArchive::new(std::fs::File::open(&new).unwrap()).unwrap().by_name(DB_NAME).unwrap().read_to_end(&mut db_file).unwrap();
+        assert!(!has_token(&db_file), "not even in the file's unused space");
+        let sessions: i64 = conn.query_row("SELECT COUNT(*) FROM user_sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(sessions, 1, "backing up signs nobody out");
+
+        // The same backup as an earlier version made it: the whole database.
+        let snap = root.path().join("old.db");
+        conn.execute("VACUUM INTO ?1", [snap.to_string_lossy()]).unwrap();
+        assert!(has_token(&std::fs::read(&snap).unwrap()));
+        let mut m = read_manifest(&new).unwrap();
+        let (sha256, size) = sha256_file(&snap).unwrap();
+        m.files = vec![ManifestFile { path: DB_NAME.into(), sha256, size }];
+        let old = root.path().join("old.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&old).unwrap());
+        for (name, bytes) in [("manifest.json", serde_json::to_vec(&m).unwrap()), (DB_NAME, std::fs::read(&snap).unwrap())] {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&bytes).unwrap();
+        }
+        z.finish().unwrap();
+        let out = root.path().join("restored");
+        verify_and_extract(&old, &out).unwrap();
+        assert!(!has_token(&std::fs::read(out.join(DB_NAME)).unwrap()));
+        let users: i64 = Connection::open(out.join(DB_NAME)).unwrap().query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap();
+        assert_eq!(users, 1, "accounts are still restored");
     }
 }

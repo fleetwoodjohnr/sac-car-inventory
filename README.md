@@ -24,8 +24,9 @@ from a spreadsheet, a folder or zip of photos, or a dealer or auction web page.
 
 <img src="docs/screenshots/phone-add-vehicle.png" alt="Adding a vehicle on a phone" width="300" align="right">
 
-**On a phone** on the dealership Wi-Fi, open `http://sac-car-inventory.local` (or scan the QR
-code in Settings → Phones & network), sign in, and add a vehicle by scanning or typing its VIN.
+**On a phone** on the dealership Wi-Fi, scan the QR code in Settings → Phones & network and follow
+the steps once to install the computer's certificate. After that open
+`https://sac-car-inventory.local`, sign in, and add a vehicle by scanning or typing its VIN.
 
 <br clear="right">
 

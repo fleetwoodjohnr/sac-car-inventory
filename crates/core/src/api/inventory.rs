@@ -118,6 +118,7 @@ async fn dashboard(State(core): S, me: Me) -> J {
     core.read(|c| {
         let n = |sql: &str| -> AppResult<i64> { Ok(c.query_row(sql, [], |r| r.get(0))?) };
         let active = "deleted_at IS NULL AND archived_at IS NULL";
+        let recent = crate::audit::search(c, &crate::audit::Query { limit: Some(12), vehicles_only: !me.user.can("audit.view"), ..Default::default() })?;
         let mut out = json!({
             "on_lot": n(&format!("SELECT COUNT(*) FROM vehicles WHERE {active} AND status <> 'sold'"))?,
             "available": n(&format!("SELECT COUNT(*) FROM vehicles WHERE {active} AND status = 'available'"))?,
@@ -132,7 +133,7 @@ async fn dashboard(State(core): S, me: Me) -> J {
             "avg_days": c.query_row(&format!("SELECT COALESCE(AVG(julianday('now') - julianday(in_stock_since)), 0) FROM vehicles WHERE {active} AND status <> 'sold'"), [], |r| r.get::<_, f64>(0))?.round(),
             "aging_60": n(&format!("SELECT COUNT(*) FROM vehicles WHERE {active} AND status <> 'sold' AND in_stock_since < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 days')"))?,
             "sync": sync::summary(c)?,
-            "recent": crate::audit::search(c, &crate::audit::Query { limit: Some(12), ..Default::default() })?,
+            "recent": recent.iter().map(|e| json!({"id": e.id, "at": e.at, "username": e.username, "vehicle_id": e.vehicle_id, "summary": e.summary})).collect::<Vec<_>>(),
         });
         out["inventory_value"] = json!(c.query_row(&format!("SELECT COALESCE(SUM(CAST(asking_price AS REAL)), 0) FROM vehicles WHERE {active} AND status <> 'sold'"), [], |r| r.get::<_, f64>(0))?);
         if costs {
@@ -737,7 +738,7 @@ async fn import_commit(State(core): S, me: Me, mp: Multipart) -> J {
             for (vid, urls) in photo_urls {
                 for url in urls {
                     let r = async {
-                        let reply = core2.http.send(&url, crate::http::Body::None, crate::http::Auth::None, None, "download").await?;
+                        let reply = core2.http.get_public(&url, "download").await?;
                         if reply.status != 200 {
                             return Err(AppError::provider(format!("HTTP {}", reply.status)));
                         }
@@ -785,16 +786,7 @@ async fn import_page(State(core): S, me: Me, Json(b): Json<PageImport>) -> AppRe
     if url.scheme() != "https" {
         return Err(AppError::invalid("url", "Enter the page's full address, starting with https://"));
     }
-    // Phones can ask for this too: never let it reach this computer or the dealership network.
-    let host = url.host_str().unwrap_or_default().to_string();
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), url.port_or_known_default().unwrap_or(443)))
-        .await
-        .map_err(|_| AppError::invalid("url", format!("“{host}” couldn't be found. Check the address and the internet connection.")))?
-        .collect();
-    if addrs.is_empty() || addrs.iter().any(|a| crate::net::is_private(&a.ip()) || a.ip().is_unspecified()) {
-        return Err(AppError::invalid("url", "Only public web pages can be read."));
-    }
-    let html = core.http.get_text(url.as_str(), "That website").await?;
+    let html = core.http.get_public_text(url.as_str(), "That website").await?;
     let (headers, rows) = crate::webpage::table(&html)?;
     let mut w = csv::Writer::from_writer(vec![]);
     w.write_record(&headers).map_err(export::csv_err)?;

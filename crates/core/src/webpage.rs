@@ -188,4 +188,15 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), vec!["1HGCM82633A004352"]);
         assert_eq!(table("<html>nothing</html>").unwrap_err().to_string(), NOTHING_FOUND);
     }
+
+    /// RUSTSEC-2026-0650: this used to overflow the stack, which ends the whole program.
+    #[test]
+    fn hostile_nesting_is_survived() {
+        let mut nested = "1".to_string();
+        for _ in 0..400 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        assert!(table(&format!("<script type=\"application/ld+json\">{nested}</script>")).is_err());
+    }
 }

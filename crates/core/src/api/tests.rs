@@ -681,3 +681,227 @@ async fn a_restored_copy_never_writes_into_the_drive_trash() {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(core.read(crate::settings::google).unwrap().notice, "");
 }
+
+impl T {
+    /// Create a user with this role and permission exceptions; returns their id.
+    async fn user(&self, admin: &(String, String), name: &str, role: &str, extra: Value) -> String {
+        let a = || Req { cookie: Some(&admin.0), csrf: Some(&admin.1), ..Default::default() };
+        let u = json!({"username": name, "display_name": name, "password": "long enough pw 1", "role": role});
+        let r = self.call("POST", "/api/users", Some(u), a()).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let id = r.body["id"].as_str().unwrap().to_string();
+        let r = self.call("PUT", &format!("/api/users/{id}"), Some(json!({"overrides": extra})), a()).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        id
+    }
+}
+
+/// "Manage users" given to someone who isn't an administrator doesn't give them everything else.
+#[tokio::test]
+async fn managing_users_never_gives_more_than_you_have() {
+    let t = setup();
+    let admin = t.admin().await;
+    let boss = t.call("GET", "/api/session", None, Req { cookie: Some(&admin.0), ..Default::default() }).await;
+    let boss = boss.body["user"]["id"].as_str().unwrap().to_string();
+    let lead = t.user(&admin, "lead", "employee", json!({"users.manage": true})).await;
+    let emp = t.user(&admin, "emp", "employee", json!({})).await;
+    let (tok, csrf) = t.login("lead", "long enough pw 1").await;
+    let a = || Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() };
+    let new = |role: &str| json!({"username": format!("x{role}"), "display_name": "x", "password": "long enough pw 1", "role": role});
+    for (method, path, body) in [
+        ("POST", "/api/users".to_string(), new("admin")),
+        ("POST", "/api/users".to_string(), new("manager")),
+        ("PUT", format!("/api/users/{lead}"), json!({"role": "admin"})),
+        ("PUT", format!("/api/users/{lead}"), json!({"overrides": {"users.manage": true, "vehicles.costs": true}})),
+        ("PUT", format!("/api/users/{emp}"), json!({"overrides": {"backups.manage": true}})),
+        ("PUT", format!("/api/users/{boss}"), json!({"password": "taken over 123"})),
+        ("PUT", format!("/api/users/{boss}"), json!({"active": false})),
+    ] {
+        let r = t.call(method, &path, Some(body.clone()), a()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {body}: {:?}", r.body);
+    }
+    let open = t.call("GET", "/api/sessions", None, a()).await.body;
+    let theirs = open.as_array().unwrap().iter().find(|s| s["username"] == "boss").unwrap()["id"].as_str().unwrap().to_string();
+    let r = t.call("DELETE", &format!("/api/sessions/{theirs}"), None, a()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "signing an administrator out: {:?}", r.body);
+    // Nothing was kept from the refused changes, and the everyday part of the job still works.
+    let users = t.call("GET", "/api/users", None, a()).await.body["users"].as_array().unwrap().clone();
+    assert_eq!(users.len(), 3);
+    assert_eq!(users.iter().filter(|u| u["role"] == "admin").count(), 1);
+    t.login("boss", "correct horse battery").await;
+    assert_eq!(t.call("POST", "/api/users", Some(new("employee")), a()).await.status, StatusCode::OK);
+    let r = t.call("PUT", &format!("/api/users/{emp}"), Some(json!({"password": "a new password 1"})), a()).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+}
+
+/// Costs, notes, addresses and account events don't travel to people who can't see them, however
+/// they'd get there; nobody but managers of settings sees how the network is set up.
+#[tokio::test]
+async fn dashboard_log_and_settings_keep_private_things_private() {
+    let t = setup();
+    let admin = t.admin().await;
+    let a = || Req { cookie: Some(&admin.0), csrf: Some(&admin.1), ..Default::default() };
+    t.user(&admin, "vic", "viewer", json!({})).await;
+    t.user(&admin, "aud", "viewer", json!({"audit.view": true})).await;
+    let v = json!({"make": "Honda", "asking_price": "4995", "purchase_price": "2517", "notes": "bought at auction"});
+    let id = t.call("POST", "/api/vehicles", Some(v), a()).await.body["id"].as_str().unwrap().to_string();
+    let r = t.call("PUT", &format!("/api/vehicles/{id}"), Some(json!({"recon_cost": "731", "mileage": 90210})), a()).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let bad = json!({"username": "=HYPERLINK(\"https://evil.example\")", "password": "x"});
+    let phone = Req { ip: "192.168.1.66", host: "192.168.1.10", ..Default::default() };
+    assert_eq!(t.call("POST", "/api/login", Some(bad), phone).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let private = ["2517", "731", "auction"];
+    let (vic, _) = t.login("vic", "long enough pw 1").await;
+    let c = || Req { cookie: Some(&vic), ..Default::default() };
+    let dash = t.call("GET", "/api/dashboard", None, c()).await;
+    let text = dash.body["recent"].to_string();
+    assert!(text.contains("Honda"), "recent vehicle activity is still there: {text}");
+    for s in private.iter().chain(&["192.168.1.66", "127.0.0.1", "HYPERLINK", "Created user"]) {
+        assert!(!text.contains(s), "{s} in {text}");
+    }
+    assert!(t.call("GET", "/api/settings", None, c()).await.body["app"]["server"].is_null());
+    assert!(t.call("GET", "/api/settings", None, a()).await.body["app"]["server"]["hostname"].is_string());
+
+    let (aud, _) = t.login("aud", "long enough pw 1").await;
+    let c = || Req { cookie: Some(&aud), ..Default::default() };
+    let log = t.call("GET", "/api/audit", None, c()).await.body.to_string();
+    let csv = t.call("GET", "/api/audit.csv", None, c()).await.body.as_str().unwrap().to_string();
+    for text in [&log, &csv] {
+        assert!(text.contains("90210"), "other changes are still shown");
+        for s in private {
+            assert!(!text.contains(s), "{s} in {text}");
+        }
+    }
+    assert!(!csv.contains(",\"=HYPERLINK") && csv.contains("'=HYPERLINK"), "a spreadsheet must not run it: {csv}");
+    let all = t.call("GET", "/api/audit", None, a()).await.body.to_string();
+    assert!(private.iter().all(|s| all.contains(s)), "administrators see everything");
+}
+
+/// Spaces around the name, or many attempts at the same moment, don't get more than five guesses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sign_in_limit_holds() {
+    let guesses = |names: Vec<String>, at_once: bool| async move {
+        let t = Arc::new(setup());
+        t.admin().await;
+        let mut checked = 0;
+        let mut waiting = vec![];
+        for (i, name) in names.into_iter().enumerate() {
+            let t = t.clone();
+            let guess = tokio::spawn(async move {
+                let ip = format!("192.168.1.{}", i + 1);
+                let r = Req { ip: &ip, host: "192.168.1.200", ..Default::default() };
+                t.call("POST", "/api/login", Some(json!({"username": name, "password": "wrong password!"})), r).await.status
+            });
+            if at_once {
+                waiting.push(guess);
+            } else {
+                checked += (guess.await.unwrap() == StatusCode::UNPROCESSABLE_ENTITY) as usize;
+            }
+        }
+        for g in waiting {
+            checked += (g.await.unwrap() == StatusCode::UNPROCESSABLE_ENTITY) as usize;
+        }
+        checked
+    };
+    let padded = (0..12).map(|i| format!("{}boss{}", " ".repeat(i % 4), " ".repeat(i / 4))).collect();
+    assert_eq!(guesses(padded, false).await, 5, "padded names");
+    assert_eq!(guesses(vec!["boss".into(); 24], true).await, 5, "at the same moment");
+}
+
+/// A password someone else set opens nothing until it's replaced, and a new password ends every
+/// other session.
+#[tokio::test]
+async fn given_passwords_are_replaced_and_changes_sign_out_other_devices() {
+    let t = setup();
+    let admin = t.admin().await;
+    let u =
+        json!({"username": "sam", "display_name": "Sam", "password": "long enough pw 1", "role": "manager", "must_change_password": true});
+    let r = t.call("POST", "/api/users", Some(u), Req { cookie: Some(&admin.0), csrf: Some(&admin.1), ..Default::default() }).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let (other, _) = t.login("sam", "long enough pw 1").await;
+    let (tok, csrf) = t.login("sam", "long enough pw 1").await;
+    let a = || Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() };
+    for path in ["/api/vehicles", "/api/dashboard", "/api/audit", "/api/export?format=csv"] {
+        assert_eq!(t.call("GET", path, None, a()).await.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(t.call("GET", "/api/session", None, a()).await.body["user"]["must_change_password"], true);
+    let change = |current: &str, new: &str| json!({"current": current, "new": new});
+    let same = t.call("POST", "/api/password", Some(change("long enough pw 1", "long enough pw 1")), a()).await;
+    assert_eq!(same.status, StatusCode::UNPROCESSABLE_ENTITY, "keeping the given password isn't choosing one");
+    let ok = t.call("POST", "/api/password", Some(change("long enough pw 1", "my own password 2")), a()).await;
+    assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
+    assert_eq!(t.call("GET", "/api/vehicles", None, a()).await.status, StatusCode::OK, "this device stays signed in");
+    let gone = t.call("GET", "/api/session", None, Req { cookie: Some(&other), ..Default::default() }).await;
+    assert_eq!(gone.status, StatusCode::UNAUTHORIZED, "the other device is signed out");
+    // Guessing the current password from an open session is limited too.
+    for _ in 0..5 {
+        let r = t.call("POST", "/api/password", Some(change("a wrong guess 1", "my own password 3")), a()).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let r = t.call("POST", "/api/password", Some(change("my own password 2", "my own password 3")), a()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// On the network, plain http only explains how to set a phone up; the app answers over https with
+/// this computer's certificate.
+#[tokio::test(flavor = "multi_thread")]
+async fn phones_sign_in_over_https_only() {
+    let t = setup();
+    t.admin().await;
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (http, https) = (free(), free());
+    t.core
+        .tx(|c| {
+            let mut a = crate::settings::app(c)?;
+            a.server.lan_enabled = true;
+            a.server.mdns = false;
+            a.server.bind_address = "127.0.0.1".into();
+            (a.server.port, a.server.https_port) = (http, https);
+            crate::settings::save_app(c, &a)
+        })
+        .unwrap();
+    let lan = start_lan(t.core.clone()).await.unwrap();
+    let ca = reqwest::Certificate::from_der(&crate::net::ca_der(&t.core.paths.tls()).unwrap()).unwrap();
+    let phone = |trusts: bool| {
+        let b = reqwest::Client::builder().no_proxy().resolve("sac-car-inventory.local", ([127, 0, 0, 1], 0).into());
+        if trusts { b.tls_certs_only([ca.clone()]) } else { b }.build().unwrap()
+    };
+    let (plain, secure) = (format!("http://sac-car-inventory.local:{http}"), format!("https://sac-car-inventory.local:{https}"));
+    let sign_in = json!({"username": "boss", "password": "correct horse battery"});
+
+    let r = phone(true).post(format!("{plain}/api/login")).json(&sign_in).send().await.unwrap();
+    assert_eq!(r.status(), 403, "no signing in over http");
+    assert!(r.headers().get("set-cookie").is_none());
+    assert_eq!(phone(true).get(format!("{plain}/api/setup")).send().await.unwrap().status(), 403);
+    assert_eq!(phone(true).get(format!("{plain}/ca.cer")).send().await.unwrap().status(), 200);
+    let page = phone(true).get(format!("{plain}/inventory")).send().await.unwrap().text().await.unwrap();
+    assert!(page.contains(&format!("href=\"{secure}/\"")) && page.contains("/ca.cer"), "{page}");
+
+    let r = phone(true).post(format!("{secure}/api/login")).json(&sign_in).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["set-cookie"].to_str().unwrap().contains("; Secure"));
+    let r = phone(true).get(format!("https://127.0.0.1:{https}/api/setup")).send().await.unwrap();
+    assert_eq!(r.status(), 200, "by address too");
+    assert!(phone(false).get(format!("{secure}/api/setup")).send().await.is_err(), "without the certificate, a warning");
+    lan.stop();
+}
+
+/// Restoring keeps the people signed in now signed in, and never brings back a session that was
+/// ended after the backup was made (a lost phone).
+#[tokio::test]
+async fn a_restore_keeps_open_sessions_and_never_revives_ended_ones() {
+    let t = setup();
+    let (tok, csrf) = t.admin().await;
+    let a = || Req { cookie: Some(&tok), csrf: Some(&csrf), ..Default::default() };
+    let (lost, lost_csrf) = t.login("boss", "correct horse battery").await;
+    let zip = crate::backup_jobs::create(&t.core, &crate::audit::Actor::system(), "manual").unwrap();
+    let end = Req { cookie: Some(&lost), csrf: Some(&lost_csrf), ..Default::default() };
+    assert_eq!(t.call("POST", "/api/logout", Some(json!({})), end).await.status, StatusCode::OK);
+    let path = format!("/api/backups/{}/restore", zip.file_name().unwrap().to_string_lossy());
+    let r = t.call("POST", &path, Some(json!({})), a()).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(t.call("GET", "/api/vehicles", None, a()).await.status, StatusCode::OK, "still signed in");
+    let r = t.call("GET", "/api/session", None, Req { cookie: Some(&lost), ..Default::default() }).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "the lost phone stays out");
+}

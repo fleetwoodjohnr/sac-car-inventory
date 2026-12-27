@@ -160,7 +160,6 @@ pub struct Server {
     pub lan_enabled: bool,
     pub hostname: String,
     pub port: u16,
-    pub https: bool,
     pub https_port: u16,
     /// "" = every network interface, else one interface's IP address.
     pub bind_address: String,
@@ -177,7 +176,6 @@ impl Default for Server {
             lan_enabled: false,
             hostname: "sac-car-inventory".into(),
             port: 80,
-            https: true,
             https_port: 443,
             bind_address: String::new(),
             mdns: true,

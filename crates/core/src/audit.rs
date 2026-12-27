@@ -103,6 +103,9 @@ pub struct Query {
     pub to: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Leave out sign-ins, users, settings and the like (set by the server, not the request).
+    #[serde(skip)]
+    pub vehicles_only: bool,
 }
 
 pub fn search(conn: &Connection, q: &Query) -> AppResult<Vec<Entry>> {
@@ -113,12 +116,22 @@ pub fn search(conn: &Connection, q: &Query) -> AppResult<Vec<Entry>> {
          FROM audit_logs a LEFT JOIN vehicles v ON v.id = a.vehicle_id
          WHERE (a.summary LIKE ?1 OR a.username LIKE ?1 OR a.action LIKE ?1)
            AND (?2 IS NULL OR a.action = ?2) AND (?3 IS NULL OR a.vehicle_id = ?3) AND (?4 IS NULL OR a.username = ?4)
-           AND (?5 IS NULL OR a.at >= ?5) AND (?6 IS NULL OR a.at <= ?6)
+           AND (?5 IS NULL OR a.at >= ?5) AND (?6 IS NULL OR a.at <= ?6) AND (NOT ?9 OR a.vehicle_id IS NOT NULL)
          ORDER BY a.at DESC LIMIT ?7 OFFSET ?8",
     )?;
     let parse = |s: Option<String>| s.and_then(|s| serde_json::from_str(&s).ok());
     let rows = st.query_map(
-        params![like, q.action, q.vehicle_id, q.user, q.from, q.to, q.limit.unwrap_or(200).clamp(1, 5000), q.offset.unwrap_or(0).max(0)],
+        params![
+            like,
+            q.action,
+            q.vehicle_id,
+            q.user,
+            q.from,
+            q.to,
+            q.limit.unwrap_or(200).clamp(1, 5000),
+            q.offset.unwrap_or(0).max(0),
+            q.vehicles_only
+        ],
         |r| {
             Ok(Entry {
                 id: r.get(0)?,
@@ -137,15 +150,24 @@ pub fn search(conn: &Connection, q: &Query) -> AppResult<Vec<Entry>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Take cost figures and notes out of the before/after values, for people who can't see costs.
+pub fn hide_costs(entries: &mut [Entry]) {
+    for v in entries.iter_mut().flat_map(|e| [&mut e.before, &mut e.after]).flatten() {
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|k, _| !crate::vehicles::PRIVATE_FIELDS.contains(&k.as_str()));
+        }
+    }
+}
+
 pub fn csv(entries: &[Entry]) -> AppResult<Vec<u8>> {
     let mut w = csv::Writer::from_writer(Vec::new());
     w.write_record(["time", "user", "action", "vehicle", "summary", "before", "after", "address"]).map_err(crate::export::csv_err)?;
     for e in entries {
         w.write_record([
             e.at.as_str(),
-            &e.username,
+            &crate::export::cell(&e.username),
             &e.action,
-            e.vehicle.as_deref().unwrap_or(""),
+            &crate::export::cell(e.vehicle.as_deref().unwrap_or("")),
             &crate::export::cell(&e.summary),
             &crate::export::cell(&e.before.as_ref().map(|v| v.to_string()).unwrap_or_default()),
             &crate::export::cell(&e.after.as_ref().map(|v| v.to_string()).unwrap_or_default()),

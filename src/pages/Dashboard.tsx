@@ -21,7 +21,7 @@ type Dash = {
   invested?: number;
   gross_30?: number;
   sync: SyncSummary;
-  recent: AuditEntry[];
+  recent: Pick<AuditEntry, "id" | "at" | "username" | "vehicle_id" | "summary">[];
 };
 
 function Stat({ label, value, to, tone }: { label: string; value: React.ReactNode; to?: string; tone?: "warn" | "danger" }) {

@@ -8,7 +8,7 @@ import { Badge, Button, Card, Check, ErrorBox, Modal, Notice, PageHeader, Select
 // ---------------------------------------------------------------- shared settings state
 
 type Dealership = Record<"name" | "street" | "city" | "state" | "zip" | "phone" | "email" | "website" | "license_number" | "contact_person" | "complaints_contact" | "complaints_phone" | "complaints_email" | "logo" | "stock_prefix" | "default_warranty" | "default_language", string>;
-type Server = { lan_enabled: boolean; hostname: string; port: number; https: boolean; https_port: number; bind_address: string; mdns: boolean; extra_hosts: string[]; allowed_networks: string[] };
+type Server = { lan_enabled: boolean; hostname: string; port: number; https_port: number; bind_address: string; mdns: boolean; extra_hosts: string[]; allowed_networks: string[] };
 type AppS = {
   theme: string;
   inventory_view: string;
@@ -268,9 +268,7 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
   const s = a.server;
   const setS = (p: Partial<Server>) => setDraft({ ...a, server: { ...s, ...p } });
   const st = net.data.status;
-  const name = st.mdns_url ?? st.http_url ?? st.https_url;
-  const secure = st.mdns_https_url ?? st.https_url;
-  const fallbacks = [st.http_url, st.https_url].filter((u): u is string => !!u && u !== name && u !== secure);
+  const app = st.mdns_https_url ?? st.https_url;
   const allow = async () => {
     setAllowing(true);
     try {
@@ -295,18 +293,17 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
       {s.lan_enabled && (
         <>
           <div className="grid gap-3 sm:grid-cols-2">
-            <TextInput label="Name on the network" value={s.hostname} onChange={(v) => setS({ hostname: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} hint={`Phones open ${siteUrl("http", `${s.hostname}.local`, s.port)}`} />
+            <TextInput label="Name on the network" value={s.hostname} onChange={(v) => setS({ hostname: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} hint={`Phones open ${siteUrl("https", `${s.hostname}.local`, s.https_port)}`} />
             <Select label="Network card" value={s.bind_address} onChange={(v) => setS({ bind_address: v })} options={[["", "All"], ...net.data.interfaces.map((i) => [i.ip, `${i.name} (${i.ip})`] as [string, string])]} />
           </div>
           <div>
-            <Check label="Also serve https (needed for live camera scanning on phones)" checked={s.https} onChange={(v) => setS({ https: v })} />
             <Check label="Announce the name on the network (mDNS)" checked={s.mdns} onChange={(v) => setS({ mdns: v })} />
           </div>
           <details className="text-[13px]">
             <summary className="cursor-pointer font-medium text-text-2">Advanced: ports</summary>
             <div className="mt-2 grid max-w-md gap-3 sm:grid-cols-2">
-              <TextInput label="Port" inputMode="numeric" value={String(s.port)} onChange={(v) => setS({ port: num(v) })} hint="80 = no number in the address." />
-              <TextInput label="Secure (https) port" inputMode="numeric" value={String(s.https_port)} onChange={(v) => setS({ https_port: num(v) })} hint="Standard: 443." />
+              <TextInput label="Phone setup page (http) port" inputMode="numeric" value={String(s.port)} onChange={(v) => setS({ port: num(v) })} hint="Standard: 80." />
+              <TextInput label="App (https) port" inputMode="numeric" value={String(s.https_port)} onChange={(v) => setS({ https_port: num(v) })} hint="443 = no number in the address." />
             </div>
           </details>
         </>
@@ -321,35 +318,21 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
         <p className="-mt-2 text-[12px] text-text-3">Once per computer (the installed app does it for you): lets the app use the standard web ports and lets phones through the firewall. Asks for the administrator password.</p>
       )}
       {st.error && <Notice tone="danger">{st.error}</Notice>}
-      {st.enabled && name && (
+      {st.enabled && app && (
         <div className="grid gap-4 rounded-xl border border-border p-4 sm:grid-cols-[200px_minmax(0,1fr)]">
           {net.data.qr_svg && <div className="self-start rounded-lg bg-white p-2 [&>svg]:block [&>svg]:h-auto [&>svg]:w-full" aria-label="QR code for phones" dangerouslySetInnerHTML={{ __html: net.data.qr_svg }} />}
           <div className="flex min-w-0 flex-col gap-2">
-            <p className="font-semibold">On a phone connected to the dealership Wi-Fi, scan the code or open:</p>
-            <Address url={name} big />
-            {secure && secure !== name && (
-              <>
-                <p className="text-[13px] text-text-2">Secure address, for scanning VINs with the live camera:</p>
-                <Address url={secure} />
-              </>
-            )}
-            {fallbacks.length > 0 && (
+            <p className="font-semibold">New phone? On the dealership Wi-Fi, scan the code and follow the steps. After that, open:</p>
+            <Address url={app} big />
+            {st.https_url && st.https_url !== app && (
               <>
                 <p className="text-[13px] text-text-2">If the name doesn't open on a phone, use this computer's address:</p>
-                {fallbacks.map((u) => <Address key={u} url={u} />)}
+                <Address url={st.https_url} />
               </>
             )}
-            {st.https_url && (
-              <details className="text-[13px]">
-                <summary className="cursor-pointer font-medium">Phones show a certificate warning on the secure address</summary>
-                <ol className="mt-2 ml-5 list-decimal space-y-1 text-text-2">
-                  <li>On the phone, open <code className="break-all">{(st.http_url ?? name) + "ca.cer"}</code> to download this computer's certificate.</li>
-                  <li><strong>iPhone:</strong> Settings → General → VPN &amp; Device Management → install the profile, then Settings → General → About → Certificate Trust Settings → turn it on.</li>
-                  <li><strong>Android:</strong> Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate.</li>
-                  <li>Check the fingerprint matches: <code className="break-all">{st.ca_fingerprint}</code></li>
-                </ol>
-              </details>
-            )}
+            <p className="text-[13px] text-text-2">
+              The steps install this computer's certificate, so passwords are encrypted on the Wi-Fi. Its fingerprint must match: <code className="break-all">{st.ca_fingerprint}</code>
+            </p>
             <div className="flex flex-wrap gap-2">
               <a href="/ca.cer" className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-strong px-2.5 text-[13px] hover:bg-hover"><Download className="size-3.5" /> Certificate</a>
             </div>

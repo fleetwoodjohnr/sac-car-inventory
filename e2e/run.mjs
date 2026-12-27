@@ -145,7 +145,6 @@ z.close()`, zipPath, path.join(root, "templates/inventory-template.csv"), path.j
   await dlg.getByLabel("Username").fill("emp");
   await dlg.getByLabel("Name", { exact: true }).fill("Employee One");
   await dlg.getByLabel("Password", { exact: true }).fill("employee-pass-1");
-  await dlg.getByText("They must choose").click();
   await dlg.getByRole("button", { name: "Save" }).click();
   await page.getByRole("cell", { name: "Employee One" }).waitFor();
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -155,6 +154,14 @@ z.close()`, zipPath, path.join(root, "templates/inventory-template.csv"), path.j
   await p2.getByLabel("Username").fill("emp");
   await p2.getByLabel("Password", { exact: true }).fill("employee-pass-1");
   await p2.getByRole("button", { name: "Sign in" }).click();
+  // The password an administrator set opens nothing, here or in the API, until it's replaced.
+  await p2.getByRole("heading", { name: "Choose your own password" }).waitFor();
+  await shot(p2, "19-phone-choose-password");
+  const early = (await p2.request.get(B + "/api/vehicles")).status();
+  if (early !== 403) throw new Error(`the app opened before the password was replaced (${early})`);
+  await p2.getByLabel("Current password").fill("employee-pass-1");
+  await p2.getByLabel("New password").fill("my-own-pass-22");
+  await p2.getByRole("button", { name: "Save and continue" }).click();
   await p2.getByRole("heading", { name: "Dashboard" }).waitFor();
   if (await p2.getByText("Invested (on lot)").count()) throw new Error("employee can see costs");
   await p2.goto(B + "/sold");
