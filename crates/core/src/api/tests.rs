@@ -743,15 +743,16 @@ async fn dashboard_log_and_settings_keep_private_things_private() {
     let a = || Req { cookie: Some(&admin.0), csrf: Some(&admin.1), ..Default::default() };
     t.user(&admin, "vic", "viewer", json!({})).await;
     t.user(&admin, "aud", "viewer", json!({"audit.view": true})).await;
-    let v = json!({"make": "Honda", "asking_price": "4995", "purchase_price": "2517", "notes": "bought at auction"});
+    // Costs too long to turn up by chance in a time or a random id.
+    let v = json!({"make": "Honda", "asking_price": "4995", "purchase_price": "2517731", "notes": "bought at auction"});
     let id = t.call("POST", "/api/vehicles", Some(v), a()).await.body["id"].as_str().unwrap().to_string();
-    let r = t.call("PUT", &format!("/api/vehicles/{id}"), Some(json!({"recon_cost": "731", "mileage": 90210})), a()).await;
+    let r = t.call("PUT", &format!("/api/vehicles/{id}"), Some(json!({"recon_cost": "7312517", "mileage": 90210})), a()).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let bad = json!({"username": "=HYPERLINK(\"https://evil.example\")", "password": "x"});
     let phone = Req { ip: "192.168.1.66", host: "192.168.1.10", ..Default::default() };
     assert_eq!(t.call("POST", "/api/login", Some(bad), phone).await.status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let private = ["2517", "731", "auction"];
+    let private = ["2517731", "7312517", "auction"];
     let (vic, _) = t.login("vic", "long enough pw 1").await;
     let c = || Req { cookie: Some(&vic), ..Default::default() };
     let dash = t.call("GET", "/api/dashboard", None, c()).await;

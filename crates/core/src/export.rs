@@ -507,14 +507,14 @@ mod tests {
         vehicles::create(
             &conn,
             &Actor::system(),
-            &Input { make: Some("=cmd".into()), purchase_price: Some(Some("1234".into())), ..Default::default() },
+            &Input { make: Some("=cmd".into()), purchase_price: Some(Some("2517731".into())), ..Default::default() },
         )
         .unwrap();
         let (b, _, _) = export(&conn, &Filter::default(), None, "csv", false).unwrap();
         let t = String::from_utf8(b).unwrap();
-        assert!(!t.contains("1234") && t.contains("'=cmd"));
+        assert!(!t.contains("2517731") && t.contains("'=cmd"));
         let (b, _, _) = export(&conn, &Filter::default(), None, "csv", true).unwrap();
-        assert!(String::from_utf8(b).unwrap().contains("1234"));
+        assert!(String::from_utf8(b).unwrap().contains("2517731"));
         let (x, _, _) = export(&conn, &Filter::default(), None, "xlsx", true).unwrap();
         assert!(x.starts_with(b"PK"));
         let (j, _, _) = export(&conn, &Filter::default(), None, "json", false).unwrap();
