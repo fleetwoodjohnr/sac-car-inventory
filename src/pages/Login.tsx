@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, setCsrf, type Session } from "../api";
+import { api, isLocal, setCsrf, type Session } from "../api";
 import { Button, Check, ErrorBox, TextInput } from "../ui";
 
 export default function Login() {
@@ -41,6 +41,11 @@ export default function Login() {
           <Button type="submit" variant="primary" busy={busy}>
             Sign in
           </Button>
+          {location.protocol === "http:" && !isLocal() && (
+            <p className="text-[12px] text-text-2">
+              This address isn't encrypted on the Wi-Fi. <a className="font-medium text-accent-ink underline" href="/phone-setup">Set up the secure one</a>
+            </p>
+          )}
           <p className="text-[12px] text-text-3">Forgot your password? Ask an administrator to reset it in Settings → Users.</p>
         </div>
       </form>

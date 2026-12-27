@@ -843,10 +843,10 @@ async fn given_passwords_are_replaced_and_changes_sign_out_other_devices() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
-/// On the network, plain http only explains how to set a phone up; the app answers over https with
-/// this computer's certificate.
+/// The whole app answers on the network over plain http and, with this computer's certificate, over
+/// https, and signing in to one never gets in the way of the other.
 #[tokio::test(flavor = "multi_thread")]
-async fn phones_sign_in_over_https_only() {
+async fn phones_sign_in_over_http_and_https() {
     let t = setup();
     t.admin().await;
     let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -870,17 +870,33 @@ async fn phones_sign_in_over_https_only() {
     let (plain, secure) = (format!("http://sac-car-inventory.local:{http}"), format!("https://sac-car-inventory.local:{https}"));
     let sign_in = json!({"username": "boss", "password": "correct horse battery"});
 
-    let r = phone(true).post(format!("{plain}/api/login")).json(&sign_in).send().await.unwrap();
-    assert_eq!(r.status(), 403, "no signing in over http");
-    assert!(r.headers().get("set-cookie").is_none());
-    assert_eq!(phone(true).get(format!("{plain}/api/setup")).send().await.unwrap().status(), 403);
-    assert_eq!(phone(true).get(format!("{plain}/ca.cer")).send().await.unwrap().status(), 200);
-    let page = phone(true).get(format!("{plain}/inventory")).send().await.unwrap().text().await.unwrap();
-    assert!(page.contains(&format!("href=\"{secure}/\"")) && page.contains("/ca.cer"), "{page}");
+    // Sign in; returns the whole Set-Cookie and the `name=token` part a browser sends back.
+    let login = async |base: &str| {
+        let r = phone(true).post(format!("{base}/api/login")).json(&sign_in).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{base}");
+        let set = r.headers()["set-cookie"].to_str().unwrap().to_string();
+        let pair = set.split(';').next().unwrap().to_string();
+        (set, pair)
+    };
+    let session = async |base: &str, cookie: &str| {
+        phone(true).get(format!("{base}/api/session")).header("cookie", cookie).send().await.unwrap().status()
+    };
+    let (set, over_http) = login(&plain).await;
+    assert!(over_http.starts_with("sac_session_http=") && !set.contains("Secure"), "{set}");
+    let (set, over_https) = login(&secure).await;
+    assert!(over_https.starts_with("sac_session=") && set.contains("; Secure"), "{set}");
+    assert_eq!(session(&plain, &over_http).await, 200);
+    assert_eq!(session(&secure, &over_https).await, 200);
+    // Browsers send the http cookie to https too: it must not count there, or hide the real one.
+    assert_eq!(session(&secure, &over_http).await, 401, "a cookie from plain http opens nothing over https");
+    assert_eq!(session(&secure, &format!("{over_http}; {over_https}")).await, 200);
+    assert_eq!(session(&plain, &over_https).await, 200, "a sign-in from before the http cookie had its own name");
 
-    let r = phone(true).post(format!("{secure}/api/login")).json(&sign_in).send().await.unwrap();
-    assert_eq!(r.status(), 200);
-    assert!(r.headers()["set-cookie"].to_str().unwrap().contains("; Secure"));
+    for base in [&plain, &secure] {
+        assert_eq!(phone(true).get(format!("{base}/ca.cer")).send().await.unwrap().status(), 200);
+        let page = phone(true).get(format!("{base}/phone-setup")).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains(&format!("href=\"{secure}/\"")) && page.contains("/ca.cer"), "{page}");
+    }
     let r = phone(true).get(format!("https://127.0.0.1:{https}/api/setup")).send().await.unwrap();
     assert_eq!(r.status(), 200, "by address too");
     assert!(phone(false).get(format!("{secure}/api/setup")).send().await.is_err(), "without the certificate, a warning");

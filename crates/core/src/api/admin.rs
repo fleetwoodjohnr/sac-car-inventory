@@ -1,7 +1,7 @@
 //! Sign-in, first-run setup, users, settings, Google, network, backups, activity log,
 //! updates and diagnostics.
 
-use super::{COOKIE, ClientIp, Local, Me, S, file_response};
+use super::{COOKIE, COOKIE_HTTP, ClientIp, Local, Me, S, file_response};
 use crate::audit::{self, Actor};
 use crate::auth::{self, NewUser, UserPatch};
 use crate::error::{AppError, AppResult};
@@ -70,8 +70,9 @@ pub fn routes() -> Router<Arc<Core>> {
         .route("/api/templates/sheet.csv", get(template_csv))
 }
 
-fn cookie(token: &str, max_age: i64, secure: bool) -> HeaderValue {
-    let v = format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{}", if secure { "; Secure" } else { "" });
+fn cookie(token: &str, max_age: i64, https: Option<Extension<Https>>) -> HeaderValue {
+    let (name, secure) = if https.is_some_and(|h| h.0.0) { (COOKIE, "; Secure") } else { (COOKIE_HTTP, "") };
+    let v = format!("{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}");
     HeaderValue::from_str(&v).unwrap_or(HeaderValue::from_static("sac_session=; Path=/; Max-Age=0"))
 }
 
@@ -120,17 +121,17 @@ async fn login(
     core.limiter.succeeded(&ip, &b.username);
     let max_age = if b.remember { 30 * 86400 } else { 12 * 3600 };
     let mut r = Json(user_json(&core, &user, &token)?).into_response();
-    r.headers_mut().insert(header::SET_COOKIE, cookie(&token, max_age, https.is_some_and(|h| h.0.0)));
+    r.headers_mut().insert(header::SET_COOKIE, cookie(&token, max_age, https));
     Ok(r)
 }
 
-async fn logout(State(core): S, me: Me) -> AppResult<Response> {
+async fn logout(State(core): S, me: Me, https: Option<Extension<Https>>) -> AppResult<Response> {
     core.tx(|c| {
         auth::logout(c, &me.token)?;
         audit::record(c, &me.actor(), "auth.logout", None, "Signed out", None, None)
     })?;
     let mut r = Json(json!({"ok": true})).into_response();
-    r.headers_mut().insert(header::SET_COOKIE, cookie("", 0, false));
+    r.headers_mut().insert(header::SET_COOKIE, cookie("", 0, https));
     Ok(r)
 }
 
@@ -182,7 +183,7 @@ async fn setup_admin(State(core): S, Local(ip): Local, https: Option<Extension<H
     })?;
     let user = core.read(|c| auth::session_user(c, &token))?.ok_or(AppError::Unauthorized)?.0;
     let mut r = Json(user_json(&core, &user, &token)?).into_response();
-    r.headers_mut().insert(header::SET_COOKIE, cookie(&token, 30 * 86400, https.is_some_and(|h| h.0.0)));
+    r.headers_mut().insert(header::SET_COOKIE, cookie(&token, 30 * 86400, https));
     Ok(r)
 }
 
@@ -507,7 +508,7 @@ async fn template_csv(_me: Me) -> Response {
 
 async fn network(State(core): S, _me: Me) -> J {
     let lan = core.lan.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    // The setup page (plain http, so no certificate warning), by name; else by address.
+    // Plain http by name (opens without a certificate warning); else by address.
     let best = lan.mdns_url.clone().or(lan.http_url.clone()).or(lan.https_url.clone());
     let qr = best.as_deref().map(crate::net::qr_svg).transpose()?;
     Ok(Json(json!({"status": lan, "interfaces": crate::net::interfaces(), "qr_svg": qr, "os": std::env::consts::OS})))
@@ -564,7 +565,7 @@ async fn firewall(State(core): S, me: Me, _l: Local) -> J {
 const ALLOW_PHONES: &str = include_str!("../../linux/allow-phones.sh");
 
 /// The local certificate authority, for phones to trust (public information).
-pub async fn ca_cert(State(core): S) -> AppResult<Response> {
+async fn ca_cert(State(core): S) -> AppResult<Response> {
     let der = crate::net::ca_der(&core.paths.tls())?;
     Ok(file_response(der, "application/x-x509-ca-cert", "surratt-inventory-ca.cer", false))
 }

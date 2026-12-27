@@ -117,7 +117,7 @@ export function VinScanner({ onVin, onClose }: { onVin: (vin: string) => void; o
         </div>
       ) : (
         <Notice>
-          {window.isSecureContext ? "" : "Live camera scanning needs the secure (https) address on phones. "}
+          {!window.isSecureContext && <>Live camera scanning needs the secure (https) address: <a className="font-medium underline" href="/phone-setup">set it up</a>. </>}
           Take a photo of the VIN barcode or the printed VIN instead.
         </Notice>
       )}

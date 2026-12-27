@@ -268,7 +268,9 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
   const s = a.server;
   const setS = (p: Partial<Server>) => setDraft({ ...a, server: { ...s, ...p } });
   const st = net.data.status;
-  const app = st.mdns_https_url ?? st.https_url;
+  const name = st.mdns_url ?? st.http_url;
+  const secure = st.mdns_https_url ?? st.https_url;
+  const byAddress = [st.http_url, st.https_url].filter((u): u is string => !!u && u !== name && u !== secure);
   const allow = async () => {
     setAllowing(true);
     try {
@@ -293,7 +295,7 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
       {s.lan_enabled && (
         <>
           <div className="grid gap-3 sm:grid-cols-2">
-            <TextInput label="Name on the network" value={s.hostname} onChange={(v) => setS({ hostname: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} hint={`Phones open ${siteUrl("https", `${s.hostname}.local`, s.https_port)}`} />
+            <TextInput label="Name on the network" value={s.hostname} onChange={(v) => setS({ hostname: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} hint={`Phones open ${siteUrl("http", `${s.hostname}.local`, s.port)}`} />
             <Select label="Network card" value={s.bind_address} onChange={(v) => setS({ bind_address: v })} options={[["", "All"], ...net.data.interfaces.map((i) => [i.ip, `${i.name} (${i.ip})`] as [string, string])]} />
           </div>
           <div>
@@ -302,8 +304,8 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
           <details className="text-[13px]">
             <summary className="cursor-pointer font-medium text-text-2">Advanced: ports</summary>
             <div className="mt-2 grid max-w-md gap-3 sm:grid-cols-2">
-              <TextInput label="Phone setup page (http) port" inputMode="numeric" value={String(s.port)} onChange={(v) => setS({ port: num(v) })} hint="Standard: 80." />
-              <TextInput label="App (https) port" inputMode="numeric" value={String(s.https_port)} onChange={(v) => setS({ https_port: num(v) })} hint="443 = no number in the address." />
+              <TextInput label="Port (http)" inputMode="numeric" value={String(s.port)} onChange={(v) => setS({ port: num(v) })} hint="80 = no number in the address." />
+              <TextInput label="Secure port (https)" inputMode="numeric" value={String(s.https_port)} onChange={(v) => setS({ https_port: num(v) })} hint="443 = no number in the address." />
             </div>
           </details>
         </>
@@ -318,21 +320,33 @@ export function NetworkSection({ onSaved }: { onSaved?: () => void }) {
         <p className="-mt-2 text-[12px] text-text-3">Once per computer (the installed app does it for you): lets the app use the standard web ports and lets phones through the firewall. Asks for the administrator password.</p>
       )}
       {st.error && <Notice tone="danger">{st.error}</Notice>}
-      {st.enabled && app && (
+      {st.enabled && (name || secure) && (
         <div className="grid gap-4 rounded-xl border border-border p-4 sm:grid-cols-[200px_minmax(0,1fr)]">
           {net.data.qr_svg && <div className="self-start rounded-lg bg-white p-2 [&>svg]:block [&>svg]:h-auto [&>svg]:w-full" aria-label="QR code for phones" dangerouslySetInnerHTML={{ __html: net.data.qr_svg }} />}
           <div className="flex min-w-0 flex-col gap-2">
-            <p className="font-semibold">New phone? On the dealership Wi-Fi, scan the code and follow the steps. After that, open:</p>
-            <Address url={app} big />
-            {st.https_url && st.https_url !== app && (
+            {name && (
               <>
-                <p className="text-[13px] text-text-2">If the name doesn't open on a phone, use this computer's address:</p>
-                <Address url={st.https_url} />
+                <p className="font-semibold">On a phone connected to the dealership Wi-Fi, scan the code or open:</p>
+                <Address url={name} big />
+                <p className="text-[13px] text-text-2">Nothing to install, but not encrypted: someone else on the Wi-Fi could read passwords and inventory.</p>
               </>
             )}
-            <p className="text-[13px] text-text-2">
-              The steps install this computer's certificate, so passwords are encrypted on the Wi-Fi. Its fingerprint must match: <code className="break-all">{st.ca_fingerprint}</code>
-            </p>
+            {secure && (
+              <>
+                <p className="font-semibold">Encrypted address, also needed to scan VINs with the live camera:</p>
+                <Address url={secure} big={!name} />
+                <p className="text-[13px] text-text-2">
+                  {name && <>Set up each phone once: open <code className="break-all">{name}phone-setup</code> on it and follow the steps. </>}
+                  The certificate's fingerprint must match: <code className="break-all">{st.ca_fingerprint}</code>
+                </p>
+              </>
+            )}
+            {byAddress.length > 0 && (
+              <>
+                <p className="text-[13px] text-text-2">If the name doesn't open on a phone, use this computer's address:</p>
+                {byAddress.map((u) => <Address key={u} url={u} />)}
+              </>
+            )}
             <div className="flex flex-wrap gap-2">
               <a href="/ca.cer" className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-strong px-2.5 text-[13px] hover:bg-hover"><Download className="size-3.5" /> Certificate</a>
             </div>

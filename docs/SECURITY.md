@@ -31,7 +31,8 @@
   (mDNS).
 - Everyone signs in. Passwords are never stored: only an argon2id hash with a random salt for each
   one, which can't be turned back into the password. Sessions are random tokens kept only as a
-  SHA-256 hash, in an HttpOnly, SameSite=Strict cookie (Secure over https). Sessions expire after
+  SHA-256 hash, in an HttpOnly, SameSite=Strict cookie (Secure over https, where the plain http
+  sign-in cookie isn't accepted). Sessions expire after
   12 hours idle or 30 days with "keep me signed in", and can be ended from Settings → Users.
   Changing your password signs out your other devices.
 - Password guesses are limited per username (5 in 15 minutes) and per device (20) and recorded. The
@@ -46,15 +47,20 @@
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`,
   `no-referrer`, and `no-store` caching.
 
-## Phones and https
+## Phones: http and https
 
 The app makes its own certificate authority (kept in the data folder's `tls/`, key readable only
 by the user) and a certificate for this computer. Phones that trust it get https, which the
 camera needs. Check the fingerprint shown in Settings → Phones & network when installing it: the
 certificate itself is downloaded over plain http, so that comparison is what proves it's the right one.
 
-The app and its API answer the network over https only. Plain http serves just the certificate and
-the steps to install it. (Before 0.3.4 phones could sign in over http; updating signs them all out.)
+**Plain http isn't encrypted.** The app also answers the network over http, which needs no setup on a
+phone. Anyone who can watch the same network can then read what a phone sends and receives there:
+passwords, the sign-in cookie (enough to act as that person until they sign out) and inventory, with costs for
+people allowed to see them. They could also alter pages on the way. The Wi-Fi's own password keeps strangers
+out, but not others who have it. Use the https address where you can, above all for managers, and keep
+customers on a separate guest network. The sign-in page says when the address isn't encrypted.
+(Only 0.3.4 was https-only; 0.3.5 brought http back.)
 
 An authority made by 0.3.4 or later can only vouch for `.local` names, `localhost`, configured extra
 host names and private addresses, so a stolen key can't imitate other websites. One made earlier has no such limit

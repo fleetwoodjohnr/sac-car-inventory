@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.5] - 2026-12-26
+
+**`http://sac-car-inventory.local` opens the app again**, with nothing to install on the phone. The
+encrypted `https://sac-car-inventory.local` still works too, so use whichever suits the phone.
+
+- **The http address isn't encrypted**: someone else on the same Wi-Fi could read passwords and
+  inventory sent over it. Use https where you can, above all for managers. The sign-in page says when
+  the address isn't encrypted and links to the steps for the secure one.
+- Live camera scanning still needs the https address. Over http, VINs are read from a photo.
+- The QR code in Settings → Phones & network opens the app straight away. The certificate steps moved to
+  `http://sac-car-inventory.local/phone-setup`.
+- Each address has its own sign-in. Phones already signed in over https stay signed in; the http address
+  asks once. The dealership computer stays signed in.
+- Nothing else changes when updating: cars, photos, the Google sheet, settings and the certificate stay
+  as they are. Everything else from the 0.3.4 security review stays in place.
+
 ## [0.3.4] - 2026-12-26
 
 **After updating, every phone signs in again at a new address:** `https://sac-car-inventory.local`. Scan

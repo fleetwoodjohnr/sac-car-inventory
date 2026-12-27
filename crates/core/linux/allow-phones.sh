@@ -1,4 +1,4 @@
-# Let phones open the Inventory Manager at https://sac-car-inventory.local with no port number.
+# Let phones open the Inventory Manager at http(s)://sac-car-inventory.local with no port number.
 #
 # 1. Normal programs may use ports from 80 up (Fedora reserves ports below 1024 for root), so
 #    the app can serve the standard web ports without running as an administrator.

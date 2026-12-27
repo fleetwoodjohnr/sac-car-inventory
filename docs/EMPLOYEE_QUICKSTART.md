@@ -1,18 +1,19 @@
 # Quick start (phone)
 
-**First time:** on the dealership Wi-Fi, scan the QR code on the dealership computer (Settings →
-Phones & network) and follow the steps on the page to install the certificate.
+On the dealership Wi-Fi, scan the QR code on the dealership computer (Settings → Phones & network) or
+open **http://sac-car-inventory.local**, and sign in. On iPhone: Share → **Add to Home Screen** to get
+an app icon. If a manager gave you a password, the app asks you to choose your own first.
 
-After that, open **https://sac-car-inventory.local** and sign in. On iPhone: Share → **Add to Home
-Screen** to get an app icon. If a manager gave you a password, the app asks you to choose your own
-first. Never type your password on a page whose address starts with `http://`.
+**Better, once per phone:** press **Set up the secure one** on the sign-in page and follow the steps, then
+use **https://sac-car-inventory.local**. Your password is then encrypted on the Wi-Fi, and the camera
+scans VINs live. On the `http://` address use a password you don't use anywhere else.
 
 ## Add a vehicle
 
 1. **Inventory → Add vehicle** (or the button on the dashboard).
 2. **Scan** and point at the VIN barcode on the driver's door jamb or the windshield sticker.
-   It reads by itself. If it doesn't, press **Take or choose photo** and photograph the barcode
-   or the printed VIN up close. You can also type it.
+   It reads by itself (at the https address). Otherwise press **Take or choose photo** and photograph
+   the barcode or the printed VIN up close. You can also type it.
 3. Check what was decoded, then **Add with these details**. Decoded details are marked
    *unverified* until someone compares them with the vehicle.
 4. Fill in mileage, colors and anything missing. **Save changes** (bottom bar).

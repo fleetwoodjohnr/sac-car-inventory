@@ -28,8 +28,7 @@ Last run: 2026-12-26 (0.3.4), locally on Fedora 45 (x86_64), Rust stable, Node 2
   have, or sign an administrator out; viewers get no costs, notes, addresses or account events from the
   Dashboard, and the activity log hides costs from people who can't see them; padded usernames and
   attempts sent at the same moment still get five guesses; a given password opens nothing until it's
-  replaced; a new password signs other devices out; plain http on the network refuses to sign in while
-  https works with the app's certificate; a new certificate authority can't vouch for internet sites;
+  replaced; a new password signs other devices out; a new certificate authority can't vouch for internet sites;
   typed addresses can't reach private networks directly, by name or by redirect; endless and
   hostile pages don't stop the app; backups hold no sessions and a restore revives none; the data folder is
   private; the update signs phones out and keeps this computer signed in. The first five were also run
@@ -119,7 +118,17 @@ their own password (nothing opens before that) and confirm no cost figures are s
 browser console or page error. Secrets are kept in memory
 (`SAC_SECRET_STORE=memory`), never in the real keyring.
 
-### Phones over https (manual, 0.3.4)
+### Phones over http and https (0.3.5)
+
+An API test signs in over both addresses and checks that each works, that only the https cookie is Secure,
+that https refuses the http cookie, and that the setup page and certificate open from either.
+
+By hand, in Chromium on a phone-sized screen, with a throwaway copy and the `.local` name pointed at it: signed
+in over https, then over http on the same "phone" (browsers don't let an http page replace a Secure
+cookie, so the two have different names), reloaded both, added a vehicle over http, and signed out of each
+without affecting the other. Not tested: a real iPhone or Android phone on the dealership Wi-Fi.
+
+### Phones over https (manual, 0.3.4, when http was only the setup page)
 
 A throwaway copy on this computer's Wi-Fi address: the http address showed the setup steps and refused
 to sign in; the certificate's fingerprint matched Settings; https worked by name and by address with the
@@ -167,8 +176,9 @@ refused to publish without the two Windows packages.
 
 - Windows installers aren't code-signed: SmartScreen warns on first install.
 - `drive.file` means the app can't open sheets it didn't create; existing inventory comes in by import.
-- Phones need the app's certificate installed once; without it the browser warns on every visit and
-  the camera may stay blocked (VINs can still be read from photos).
+- The http address isn't encrypted and can't use the live camera (VINs can still be read from photos). The
+  https address needs the app's certificate installed once per phone; without it the browser warns on
+  every visit.
 - "Verified live" is a person's confirmation unless the website has per-vehicle pages.
 - The sheet carries 20 photos (MainPhoto, Photo2…Photo20); the website shows Photo7 and up only
   once its widget is set up for those columns.

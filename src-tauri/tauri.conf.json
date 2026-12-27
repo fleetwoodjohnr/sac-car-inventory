@@ -3,7 +3,7 @@
   "productName": "Surratt Auto Inventory Manager",
   "mainBinaryName": "sac-inventory",
   "identifier": "com.surrattauto.inventory",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "build": {
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"

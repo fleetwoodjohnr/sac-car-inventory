@@ -27,18 +27,26 @@ be skipped and done later in Settings (the website options are in Settings → W
 
 1. Settings → Phones & network → turn on **Let phones and other computers … use the app**.
 2. Scan the QR code with the phone (on the dealership Wi-Fi), or type
-   **`http://sac-car-inventory.local`**. That page has the steps for iPhone, Android and Windows
-   to install this computer's certificate. Each phone does this once.
-3. Check that the certificate's SHA-256 fingerprint on the phone matches the one in Settings →
-   Phones & network on the computer.
-4. Open **`https://sac-car-inventory.local`** and sign in with your own username and password.
-   Bookmark it or add it to the home screen. The computer's IP address is shown too, for the rare
-   phone or Wi-Fi network that can't use `.local` names.
+   **`http://sac-car-inventory.local`**, and sign in with your own username and password. Bookmark
+   it or add it to the home screen. The computer's IP address is shown too, for the rare phone or
+   Wi-Fi network that can't use `.local` names.
 
-**The app itself only works over https** (since 0.3.4), so passwords and inventory are encrypted on
-the Wi-Fi; browsers also need it for live camera scanning. A phone without the certificate shows a
-"not private" warning each time. You can continue past it, but then the phone can't tell this
-computer from someone imitating it, so install the certificate.
+The same app is at two addresses:
+
+| | `http://sac-car-inventory.local` | `https://sac-car-inventory.local` |
+| --- | --- | --- |
+| Set up on each phone | Nothing | Install this computer's certificate once |
+| Passwords and inventory on the Wi-Fi | **Not encrypted**: someone else on the same network could read them | Encrypted |
+| Scanning a VIN | From a photo | Live camera, or from a photo |
+
+Use https where you can, above all for managers and on Wi-Fi that customers share. Signing in to one
+address doesn't sign you in to the other.
+
+**To set up https on a phone:** open `http://sac-car-inventory.local/phone-setup` (linked from the sign-in
+page), which has the steps for iPhone, Android and Windows. Check that the certificate's SHA-256
+fingerprint on the phone matches the one in Settings → Phones & network on the computer, then use the https
+address. Without the certificate, a phone shows a "not private" warning each time. You can continue past
+it, but then the phone can't tell this computer from someone imitating it.
 
 Only devices on private networks (192.168.x.x, 10.x.x.x, 172.16–31.x.x) can connect.
 

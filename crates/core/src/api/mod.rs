@@ -26,7 +26,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 pub type S = State<Arc<Core>>;
+/// The sign-in cookie over https.
 pub const COOKIE: &str = "sac_session";
+/// The sign-in cookie over plain http. It needs its own name: browsers don't let an http page
+/// replace a Secure cookie, so a phone that ever signed in over https couldn't sign in over http.
+pub const COOKIE_HTTP: &str = "sac_session_http";
 
 #[derive(rust_embed::Embed)]
 #[folder = "$CARGO_MANIFEST_DIR/../../dist"]
@@ -48,14 +52,19 @@ impl Me {
     }
 }
 
-pub fn cookie_token(h: &HeaderMap) -> Option<String> {
-    h.get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|kv| kv.trim().split_once('='))
-        .find(|(k, _)| *k == COOKIE)
-        .map(|(_, v)| v.to_string())
+pub fn cookie_token(h: &HeaderMap, https: bool) -> Option<String> {
+    let find = |name: &str| {
+        h.get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|kv| kv.trim().split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_string())
+    };
+    // Https never takes the http cookie, which others on the Wi-Fi could have read. Http
+    // still takes the older name, so this computer's own window stays signed in after updating.
+    if https { find(COOKIE) } else { find(COOKIE_HTTP).or_else(|| find(COOKIE)) }
 }
 
 fn peer(parts: &Parts) -> IpAddr {
@@ -65,7 +74,8 @@ fn peer(parts: &Parts) -> IpAddr {
 impl FromRequestParts<Arc<Core>> for Me {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, core: &Arc<Core>) -> Result<Self, AppError> {
-        let token = cookie_token(&parts.headers).ok_or(AppError::Unauthorized)?;
+        let https = parts.extensions.get::<admin::Https>().is_some_and(|h| h.0);
+        let token = cookie_token(&parts.headers, https).ok_or(AppError::Unauthorized)?;
         let (user, _) = core.read(|c| auth::session_user(c, &token))?.ok_or(AppError::Unauthorized)?;
         // CSRF: changes need the token only this session's pages were given.
         if !matches!(parts.method, Method::GET | Method::HEAD) {
@@ -206,23 +216,14 @@ pub fn router(core: Arc<Core>, https: bool) -> Router {
     Router::new()
         .merge(admin::routes())
         .merge(inventory::routes())
+        .route("/phone-setup", axum::routing::get(phone_setup))
         .fallback(static_file)
         .layer(axum::middleware::from_fn_with_state(core.clone(), guard))
         .layer(axum::Extension(admin::Https(https)))
         .with_state(core)
 }
 
-/// All that plain http offers on the network: this computer's certificate and how to install it.
-/// Signing in and everything after it is https only, so passwords can't be read off the Wi-Fi.
-fn phone_setup_router(core: Arc<Core>) -> Router {
-    Router::new()
-        .route("/ca.cer", axum::routing::get(admin::ca_cert))
-        .route("/api/{*path}", axum::routing::any(|| async { AppError::Forbidden("Open the app at its https address.".into()) }))
-        .fallback(phone_setup)
-        .layer(axum::middleware::from_fn_with_state(core.clone(), guard))
-        .with_state(core)
-}
-
+/// How to install this computer's certificate on a phone, so the https address opens without a warning.
 async fn phone_setup(State(core): S, headers: HeaderMap) -> axum::response::Html<String> {
     // The same name or address the phone just used ([`guard`] only lets this computer's through).
     let host = host_name(headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or(""));
@@ -344,12 +345,12 @@ pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
     let mut fell_back = false;
     let first = ips.first().cloned().unwrap_or_else(|| "127.0.0.1".into());
     let host = format!("{}.local", s.hostname);
-    // Plain http: only the page that sets phones up for https.
+    // Plain http: nothing to install on the phone, but not encrypted on the Wi-Fi.
     let mut http_port = None;
     if let Some((l, port)) = bind_port(bind, s.port, &mut errors, &mut fell_back) {
         let _ = l.set_nonblocking(true);
         let h = axum_server::Handle::new();
-        let svc = phone_setup_router(core.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let svc = router(core.clone(), false).into_make_service_with_connect_info::<SocketAddr>();
         match axum_server::from_tcp(l) {
             Ok(server) => {
                 let server = server.handle(h.clone());
@@ -365,7 +366,7 @@ pub async fn start_lan(core: Arc<Core>) -> Option<Lan> {
             Err(e) => errors.push(format!("Port {port}: {e}")),
         }
     }
-    // The app itself, over https.
+    // The same app over https: encrypted, and phones need it for live camera scanning.
     let mut https_port = None;
     match crate::net::certificates(&core.paths.tls(), &s.hostname, &s.extra_hosts, &ips)
         .and_then(|t| Ok((tls_config(&t)?, t.ca_fingerprint)))

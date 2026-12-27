@@ -147,7 +147,7 @@ passwords are removed from them.
 | Problem | Check |
 | --- | --- |
 | Phones can't connect | Same Wi-Fi? Network server on (Settings → Phones & network)? Firewall (INSTALL.md)? Try the IP address instead of `.local`. |
-| Phone shows a page of steps instead of the app | That's the http address: install the certificate if you haven't, then open the **https** address and bookmark it. |
-| Phone says the connection isn't private, or the camera won't open | Install the certificate (scan the QR code in Settings → Phones & network and follow the steps). |
+| Phone says the connection isn't private, or the camera won't open | The camera needs the **https** address, and that needs the certificate: open `http://sac-car-inventory.local/phone-setup` on the phone and follow the steps. The http address works without it, but isn't encrypted. |
+| Signed in at one address, asked again at the other | Normal: http and https sign-ins are separate. Bookmark one. |
 | Vehicle not on the website | Vehicle page → Website card lists what's missing; Synchronization shows failures; the website refreshes on its own schedule. |
 | "This page is out of date" | Reload the page (the security token changed after signing in elsewhere). |
